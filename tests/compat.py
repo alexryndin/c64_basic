@@ -1,5 +1,5 @@
 """Compare ROM behaviour against a separate stock C64, including stored values."""
-from vice import run, symbol
+from vice import run
 
 
 cases = [
@@ -71,6 +71,17 @@ cases = [
     '10 OPEN 1,3:CMD 1,"XYZ":PRINT "TEST":PRINT#1:CLOSE 1:PRINT ST\nRUN\n',
     '10 PRINT "!":REM !LABEL:\n20 DATA !HELLO\n30 READ A$:PRINT A$\nLIST\nRUN\n',
     'SYS 65517:PRINT PEEK(781),PEEK(782)\nSYS 65523:PRINT PEEK(781),PEEK(782)\n',
+    # Hook IMAIN with INC $C100 / JMP $A483. Count returns from END,
+    # direct mode, an error and an empty line using the same bytes on both ROMs.
+    '10 FOR I=0 TO 5:READ B:POKE49152+I,B:NEXT\n'
+    '20 DATA 238,0,193,76,131,164\n30 POKE49408,0:POKE770,0:POKE771,192:END\n'
+    'RUN\n?PEEK(49408)\n?1/0\n?PEEK(49408)\n\n?PEEK(49408)\n',
+    # Break the link to line 20 and rebuild it at the stock entry LNKPRG.
+    '10 PRINT "X"\n20 PRINT "Y"\nPOKE2049,1:POKE2050,1:SYS42291\n'
+    '?PEEK(2049);PEEK(2050);PEEK(781);PEEK(782)\nLIST\nRUN\n',
+    # Clear, set cursor from RAM, home and query the screen dimensions.
+    '10 SYS58692:POKE211,8:POKE214,7:SYS58732:PRINT "E56C"\n'
+    '20 SYS58726:PRINT "HOME"\n30 SYS58629:PRINT PEEK(781),PEEK(782)\nRUN\n',
     # SYS 59903 clears row X (including its colour RAM), as in Lander64.
     '10 PRINT CHR$(147);:FOR I=1503 TO 1544:POKE I,42:NEXT\n'
     '20 POKE646,1:POKE781,12:SYS59903\n'
@@ -96,12 +107,9 @@ def check():
         assert orig[heap:top] == test[heap:top], (program, hex(heap), hex(top))
     print(f"{extension}: {len(cases)} BASIC comparisons OK")
     for first in range(1, 31, 3):
-        def display(part):
-            entry = symbol(part or "", "error")
-            program = "".join(f"POKE781,{i}:SYS{entry}\n" for i in range(first, first+3))
-            return run(program, extension=part)[1]
-        stock = display(False)
-        actual = display(extension).replace(str(symbol(extension, "error")), str(symbol("", "error")))
+        program = "".join(f"POKE781,{i}:SYS42039\n" for i in range(first, first+3))
+        stock = run(program, extension=False)[1]
+        actual = run(program, extension=extension)[1]
         assert stock == actual, (first, stock, actual)
     print(f"{extension}: all 30 errors OK")
 

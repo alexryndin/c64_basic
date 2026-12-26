@@ -27,7 +27,9 @@ messages .incbin "messages.bin"
 special .byte " '",0
     .popseg
 
-;@ nerrox main1
+; Keep the original ERRFIN, READYX, JMP (IMAIN) and NMAIN together.
+; The bit reader fits after NMAIN's JMP GONE, within branch range.
+;@ nerrox errfin
 nerrox txa
     pha
     jsr iorele
@@ -41,6 +43,18 @@ nerrox txa
     sta index+1
     ldy #0
     sty index2
+    beq geterr
+specialchar lda special-27,x
+printmsg ldx #1
+    jsr outdo
+    bcc geterr              ; OUTCH takes the error exit on carry set
+endmsg dex
+    bne geterr
+    jsr stkini
+    lda #<err
+    ldy #>err
+
+;@ main1 main1
 geterr lda #$10
 getbit lsr index2
     bne bitok
@@ -61,42 +75,8 @@ bitok ror
     lsr
     lsr
     lsr
+    tax
     cmp #27
-    bcs :+
+    bcs specialchar
     adc #64
     bne printmsg
-; Period software enters the BASIC main loop at the stock address with the
-; KERNAL switched out, relying on the JMP through IMAIN ($0302) alone.
-main jmp (imain)
-:   sbc #27        ;carry is still set from the CMP above
-    tax
-    lda special,x
-    ldx #1
-printmsg jsr outdo
-    jmp geterr
-endmsg dex
-    bne geterr
-    jsr stkini
-    lda #<err
-    ldy #>err
-errfin jsr strout
-    ldy curlin+1
-    iny
-    beq readyx
-    jsr inprt
-readyx lda #<reddy
-    ldy #>reddy
-    jsr strout
-    lda #$80        ;direct messages on
-    jsr setmsg      ;from kernal
-nmain jsr inlin
-    stx txtptr
-    sty txtptr+1
-    jsr chrget
-    tax
-    beq main
-    ldx #255
-    stx curlin+1
-    bcc main1
-    jsr crunch
-    jmp gone

@@ -175,6 +175,7 @@ def external_moves():
             assert machine.call("bltuc") is None
             assert m[dst-1:dst+size+1] == b"!" + data + b"!"
             assert m[0x31:0x33] == b"\x90\x28"
+            assert m[0x22] == size % 256
         assert stock.memory[0x58:0x5c] == native.memory[0x58:0x5c]
         count += 1
     print(f"{count} external BLTUC copies OK")

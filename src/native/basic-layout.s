@@ -6,8 +6,7 @@ ncrnch ldx txtptr
     ldy #4
     sty dores
     lda bufofs,x
-    sec
-    sbc #'!'
+    eor #'!'                    ; ASMTEXT needs zero; KLOOP reloads A
     beq asmtext
 ;@ nodatt str1
 nodatt sec

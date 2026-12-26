@@ -251,9 +251,12 @@ areas = [
 
 
 def verify_calls(symbols):
-    legacy = dict(bltuc=0xa3bf, newstt=0xa7ae, ngone=0xa7e4,
+    legacy = dict(bltuc=0xa3bf, getstk=0xa3fb, reason=0xa408, error=0xa437,
+                  nerrox=0xa43a, errfin=0xa469, readyx=0xa474, main=0xa480,
+                  nmain=0xa483, fini=0xa52a, lnkprg=0xa533, inlin=0xa560,
+                  crunch=0xa579, ncrnch=0xa57c, newstt=0xa7ae, ngone=0xa7e4,
                   chkcom=0xaefd, synchr=0xaeff, snerr=0xaf08, fcerr=0xb248,
-                  gtbytc=0xb79b, getbyt=0xb79e, clrln=0xe9ff, main=0xa480)
+                  gtbytc=0xb79b, getbyt=0xb79e, clrln=0xe9ff)
     for label, address in legacy.items():
         assert symbols["." + label] == address, (label, hex(symbols["." + label]))
     assert symbols[".mltpl2"] >> 8 == symbols[".mulnext"] >> 8
@@ -278,8 +281,9 @@ def verify_kernal(symbols):
                  # Editor entries reached from BASIC: SCREEN 58629, PLOT 65520,
                  # the cursor update after POKE 211/214 (58732 = $E56C, which
                  # PLOT calls at $E510), clear screen 58692, home cursor 58726,
-                 # screen init 64931.
-                 iobase=0xe500, plot=0xe50a, plot10=0xe513, cint=0xe518,
+                 # screen init 58648, I/O init 64931.
+                 iobase=0xe500, scrorg=0xe505, plot=0xe50a, plot10=0xe513,
+                 cint=0xe518, ioinit=0xfda3,
                  clsr=0xe544, nxtd=0xe566, stupt=0xe56c)
     for label, address in fixed.items():
         assert symbols["." + label] == address, label

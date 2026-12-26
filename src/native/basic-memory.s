@@ -18,6 +18,7 @@ bltu sta highds
 bltuc lda hightr
     sec
     sbc lowtr
+    sta index                   ; stock BLTUC also leaves the low count here
     tay                         ; partial chunk at the top
     beq prevpage
     bcs :+
@@ -49,6 +50,9 @@ copydown dey
     lda (hightr),y
     sta (highds),y
     rts
+
+; Leave GETSTK, REASON and the error entry at their original addresses.
+;@ fndlin fndlin
 setend jsr reason
     sta strend
     sty strend+1

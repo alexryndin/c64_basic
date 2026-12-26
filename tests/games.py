@@ -70,6 +70,11 @@ class Step:
     text: str = ""
     skip: int = 0
     random_calls: int = 0
+    # Raw monitor commands executed at this stop after the dump, on both
+    # machines: refer to RAM or I/O only, never to ROM addresses.
+    commands: tuple = ()
+    # Stop only when BASIC line `line` is current, instead of counting hits.
+    at_line: bool = False
 
 
 def sellit():
@@ -155,7 +160,9 @@ def keyboard(keys, loop):
             yield "delete 1"
 
 
-def replay(rom, image, steps, samples=None):
+def replay(rom, image, steps, samples=None, boot=None, limit=183):
+    """Play until `limit` emulated seconds after power-on (PAL), about ten
+    times faster on the host. Loading and intros count."""
     disk = workspace / "drive.d64"
     shutil.copyfile(image, disk)
     script = workspace / "game.mon"
@@ -178,7 +185,10 @@ def replay(rom, image, steps, samples=None):
                 commands.append(f"until {rnd:04x}")
                 commands.append("m 0062 0065" if not rom else "> 0062 " + next(reads))
         pc = symbol(rom, step.routine)
-        if step.skip:
+        if step.at_line:
+            commands += [f"break {pc:04x} if (@ram:$39 == ${step.line & 255:02x}) "
+                         f"&& (@ram:$3a == ${step.line >> 8:02x})", "x", "delete 1"]
+        elif step.skip:
             commands += [f"break {pc:04x}", f"ignore 1 ${step.skip:x}", "x", "delete 1"]
         else:
             commands.append(f"until {pc:04x}")
@@ -187,21 +197,31 @@ def replay(rom, image, steps, samples=None):
         dumps.append(dump)
         commands += ["stopwatch", f'bsave "{dump}" 0 0000 ffff']
         commands.extend(keyboard(step.keys, loop))
+        commands.extend(step.commands)
     script.write_text("\n".join(commands + ["quit", ""]))
     # Sell It's character set at $3000-$3fff overlaps its arrays at the
     # default load address. Move the BASIC start on both machines.
     prefix = "poke44,64:poke16384,0:new\\n" if image.stem == "sellit" else ""
     args = ["x64sc", "-default", "-pal", *firmware(rom), "-console", "-nativemonitor",
             "+sound", "-warp", "-drive8truedrive", "+trapdevice8", "-8", disk,
-            "-limitcycles", "180000000", "-initbreak", hex(symbol(rom, "run")),
-            "-moncommands", script, "-keybuf", prefix + 'load"*",8\\nrun\\n']
-    proc = subprocess.run(args, env=environment(), stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
-    output = proc.stdout.decode(errors="replace")
+            "-limitcycles", str(int(limit * PAL_HZ)), "-initbreak", hex(symbol(rom, "run")),
+            "-moncommands", script, "-keybuf", prefix + (boot or 'load"*",8\\nrun\\n')]
+    for attempt in range(3):
+        proc = subprocess.run(args, env=environment(), stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=max(90, limit))
+        output = proc.stdout.decode(errors="replace")
+        if not proc.returncode or "cycle limit" in output:
+            break
+        # Once in a few hundred starts VICE is killed or dies before printing
+        # anything; such a run is simply repeated.
+        print(f"{image.name} {rom or 'stock'}: VICE exited with code {proc.returncode}, "
+              f"{'retrying' if attempt < 2 else 'giving up'}", flush=True)
     cycles = [int(x) for x in re.findall(r"Stopwatch:\s+(\d+)", output)]
     if proc.returncode or len(cycles) != len(steps) or "ERROR --" in output:
         Path("build/game.log").write_text(output)
-        raise RuntimeError(f"{image.name} {rom or 'stock'} stopped at step {len(cycles)}; see build/game.log")
+        reason = f"after {limit} emulated seconds " if "cycle limit" in output else ""
+        raise RuntimeError(f"{image.name} {rom or 'stock'} (exit code {proc.returncode}) "
+                           f"stopped {reason}at step {len(cycles)}; see build/game.log")
     snapshots = [dump.read_bytes() for dump in dumps]
     for step, ram in zip(steps, snapshots):
         line = int.from_bytes(ram[57:59], "little")
@@ -262,17 +282,25 @@ def state(ram, name):
     return regions
 
 
-def compare(name, scenario):
+def compare(name, scenario, boot=None, limit=183):
     image = disk_image(name)
     steps = list(scenario())
-    stock, expected, samples = replay("", image, steps)
+    stock, expected, samples = replay("", image, steps, boot=boot, limit=limit)
     if samples:
-        replay("native", image, steps)
-    native, actual, _ = replay("native", image, steps, samples)
+        replay("native", image, steps, boot=boot, limit=limit)
+    native, actual, _ = replay("native", image, steps, samples, boot=boot, limit=limit)
     for step, ref, test in zip(steps, expected, actual):
         left, right = state(ref, name), state(test, name)
         for region in left:
-            assert left[region] == right[region], (name, step, region, display(test))
+            if left[region] != right[region]:
+                # Keep both machines for later inspection.
+                Path("build/game-stock.bin").write_bytes(ref)
+                Path("build/game-native.bin").write_bytes(test)
+                where = [i for i in range(len(left[region]))
+                         if left[region][i:i + 1] != right[region][i:i + 1]][:8]
+                raise AssertionError(f"{name} step {step}: {region} differs at offsets {where}; "
+                                     f"dumps in build/game-{{stock,native}}.bin; "
+                                     f"native screen: {display(test)[:160]}")
     detail = f"  {len(samples)} CIA samples replayed" if samples else ""
     if name == "briscola.d64":
         detail += "  score " + ":".join(map(str, scores(actual[-1])))

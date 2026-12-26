@@ -4,7 +4,7 @@ CA := $(BIN)/ca65
 LD := $(BIN)/ld65
 VICE := /usr/share/vice/C64
 
-.PHONY: all bootstrap original prototype size test run compact cartridge demo native test-native run-native benchmark test-games
+.PHONY: all bootstrap original prototype size test run compact cartridge demo native test-native run-native benchmark test-games test-pirates test-listings test-replay
 .DELETE_ON_ERROR:
 all: native prototype cartridge size
 
@@ -40,6 +40,18 @@ benchmark: native
 
 test-games: native
 	python3 -u tests/games.py
+
+# Needs the two disk images of the original game in .deps/games/pirates-esi/.
+test-pirates: native
+	python3 -u tests/pirates.py
+
+# Downloads two archives of type-in listings from books and magazines.
+test-listings: native
+	python3 -u tests/listings.py
+
+# Replays the community scenarios in tests/corpus/ (downloads their sources).
+test-replay: native
+	python3 -u tests/replay.py
 
 test-native: native
 	python3 -u tests/vice.py --native

@@ -1,0 +1,213 @@
+"""Type-in programs from books and magazines on both ROM pairs.
+
+Every listing is tokenized, put on a disk and run with one generic sequence
+of answers, so that programs which ask something get an input: `1` RETURN
+for INPUT and a space for GET. At every question and at the end of the
+program the state (screen, program text, variables, arrays and strings)
+must be identical on stock and native. Listings that read the jiffy clock
+or the hardware random generator cannot match byte for byte; they only
+have to ask the same questions in the same lines and to end the same way.
+
+usage: python3 tests/listings.py [fragment of a listing's name ...]
+"""
+from hashlib import sha256
+from multiprocessing import get_context
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tarfile
+from urllib.request import urlopen
+
+from games import display
+from monitor import CycleLimit, Machine
+from vice import symbol, workspace
+
+
+# Repository archives, pinned by commit; the SHA-256 is of the tarball.
+ARCHIVES = {
+    "c64adventures": (
+        "jacmoe/c64adventures", "5822bec20522d3168bb985b3dbe6c2f025484a02",
+        "5565c9a3771f01c4a0ea36b4301be998ead6ff25a2f0fc1ef59c68341bd7897e",
+        ("C64StepByStep", "C64ColorGraphics")),
+    "c64-listings": (
+        "C64-Mark/C64-Listings", "0ae8daf1d0c53ee3f4aa958179618f900052c1f5",
+        "6d17262fe62ce1f5b4bc6523012af04d2b448910ef44c3abe0ae6fbaa9e87c7a",
+        ("Input Magazine Vol 1", "Input Magazine Vol 2", "Programmer's Reference Guide")),
+}
+DEPS = Path(".deps/listings")
+OUT = Path("build/listings")
+LIMIT = 15            # emulated seconds per machine and listing
+QUESTIONS = 40        # answers at most
+# The clock, the hardware random generator, the raster register and the SID's
+# third oscillator make a listing timing dependent.
+TIMING = re.compile(r"\bti\$?|rnd\s*\(\s*[0.]\s*\)|\b5327[01]\b|\b54299\b"
+                    r"|peek\s*\(\s*\w+\s*\+\s*27\s*\)", re.I)
+# RND(X) with an X that the listing never assigns is RND(0) as well.
+NEVER_SET = r"rnd\s*\(\s*(\w+)\s*\)"
+# Listings that read memory nothing has written: its content after power-on
+# is arbitrary (and in VICE depends on the reset code path).
+GARBAGE = {
+    "9rotate.bas": "peeks $C000 before anything was loaded there",
+}
+REGIONS = ("screen", "pointers", "program", "variables", "arrays", "strings")
+
+
+def fetch(name):
+    """Download and unpack the archive once; return the folder."""
+    repo, commit, digest, folders = ARCHIVES[name]
+    folder = DEPS / name
+    if not (folder / commit).exists():
+        DEPS.mkdir(parents=True, exist_ok=True)
+        tarball = DEPS / f"{name}-{commit}.tar.gz"
+        if not tarball.exists():
+            with urlopen(f"https://codeload.github.com/{repo}/tar.gz/{commit}", timeout=60) as response:
+                tarball.write_bytes(response.read())
+        assert sha256(tarball.read_bytes()).hexdigest() == digest, f"{name}: unexpected SHA-256"
+        folder.mkdir(exist_ok=True)
+        with tarfile.open(tarball) as archive:
+            for member in archive.getmembers():
+                parts = Path(member.name).parts[1:]
+                if member.isfile() and parts and parts[0] in folders:
+                    target = folder.joinpath(*parts)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(archive.extractfile(member).read())
+        (folder / commit).write_text(commit)
+    listings = [path for top in folders for path in sorted((folder / top).rglob("*.bas"))]
+    listings += [path for top in folders for path in sorted((folder / top).rglob("*.txt"))
+                 if "README" not in path.name]
+    return listings
+
+
+def listings():
+    return [(name, path) for name in ARCHIVES for path in fetch(name)]
+
+
+def disk(name, path, prg):
+    """Tokenize the listing like the keyboard would and write it to a disk."""
+    stem = re.sub(r"[^a-z0-9]+", "-", f"{name}-{path.parent.name}-{path.stem}".lower()).strip("-")
+    source = path.read_bytes().replace(b"\r\n", b"\n").lower()
+    prg = prg.with_name(stem + ".prg")      # one file per listing: workers run in parallel
+    result = subprocess.run(["petcat", "-w2", "-o", prg], input=source, capture_output=True)
+    if result.returncode or not prg.exists():
+        raise ValueError(result.stderr.decode(errors="replace")[-200:])
+    image = workspace / f"{stem}.d64"
+    subprocess.run(["c1541", "-format", f"{stem[:16]},64", "d64", image, "-write", prg, "program"],
+                   check=True, stdout=subprocess.DEVNULL)
+    return stem, image
+
+
+def play(rom, image, stem):
+    """Run until the next question or the end; answer; repeat. Return the stops."""
+    machine = Machine(rom, disk=image, keybuf='load"*",8\\nrun\\n', limit=LIMIT,
+                      log=OUT / f"{stem}-{rom or 'stock'}.log")
+    input_pc, get_pc = symbol(rom, "input"), symbol(rom, "get")
+    end_pc, error_pc = symbol(rom, "endcon"), symbol(rom, "error")
+    kinds = {input_pc: "input", get_pc: "get", end_pc: "end", error_pc: "error"}
+    stops = []
+    try:
+        for _ in range(QUESTIONS):
+            dump = OUT / f"{stem}-{rom or 'stock'}.bin"
+            try:
+                where, _ = machine.until_any((input_pc, get_pc, end_pc, error_pc))
+            except CycleLimit:      # VICE is gone; compare what was collected
+                stops.append(("limit", None, None))
+                break
+            ram = machine.dump(dump)
+            kind = kinds[where]
+            stops.append((kind, int.from_bytes(ram[57:59], "little"), ram))
+            if kind not in ("input", "get"):
+                break
+            machine.keys(b"1\r" if kind == "input" else b" ")
+    finally:
+        machine.close()
+    return stops
+
+
+def regions(ram):
+    start, variables, arrays, end, heap = (
+        int.from_bytes(ram[i:i + 2], "little") for i in range(43, 53, 2))
+    return {
+        "screen": ram[1024:2024],
+        "pointers": ram[43:53],
+        "program": ram[0x801:variables] if 0x801 <= variables <= 0xA000 else b"",
+        "variables": ram[variables:arrays] if variables <= arrays <= 0xA000 else b"",
+        "arrays": ram[arrays:end] if arrays <= end <= 0xA000 else b"",
+        "strings": ram[heap:0xA000] if 0x801 <= heap <= 0xA000 else b"",
+    }
+
+
+def timing_dependent(text):
+    if TIMING.search(text):
+        return True
+    for name in re.findall(NEVER_SET, text, re.I):
+        if not re.search(r"(?<!\w)" + re.escape(name) + r"\s*(=|\bto\b)", text, re.I):
+            return True            # e.g. rnd(x) where x was never assigned: RND(0)
+    return False
+
+
+def compare(text, stock, native):
+    """Return (verdict, detail). The stock machine decides what is compared."""
+    timing = timing_dependent(text)
+    # A program that never ends asks as many questions as fit into the time:
+    # the faster machine gets further. Compare the questions both reached.
+    limited = [bool(s) and s[-1][0] == "limit" for s in (stock, native)]
+    stock, native = stock[:-1] if limited[0] else stock, native[:-1] if limited[1] else native
+    if all(limited):
+        count = min(len(stock), len(native))
+        stock, native = stock[:count], native[:count]
+    if [kind for kind, _, _ in stock] != [kind for kind, _, _ in native]:
+        return "DIFF", "stock %s, native %s" % (" ".join(k for k, _, _ in stock)[:60],
+                                                " ".join(k for k, _, _ in native)[:60])
+    if not stock:
+        return "NOCHECK", "no question and no end within the time"
+    for number, ((kind, line, left), (_, other, right)) in enumerate(zip(stock, native)):
+        if line != other:
+            return "DIFF", f"stop {number} ({kind}): line {line} on stock, {other} on native"
+        if timing:
+            continue
+        here, there = regions(left), regions(right)
+        for region in REGIONS:
+            if here[region] != there[region]:
+                where = next(i for i in range(len(here[region])) if here[region][i:i + 1] != there[region][i:i + 1])
+                return "DIFF", (f"stop {number} ({kind}, line {line}): {region} differs at offset {where}; "
+                                f"screen stock: {display(left)[-90:]!r} native: {display(right)[-90:]!r}")
+    return ("TIMING" if timing else "SAME"), display(stock[-1][2]).strip()[-70:]
+
+
+def run(item):
+    name, path = item
+    text = path.read_text(errors="replace")
+    try:
+        stem, image = disk(name, path, workspace / "program.prg")
+    except ValueError as error:
+        return name, path.name, "SKIP", f"petcat: {str(error).strip()[-80:]}"
+    try:
+        stock, native = play("", image, stem), play("native", image, stem)
+    except Exception as error:           # emulator died, monitor problem, ...
+        return name, path.name, "ERROR", repr(error)[:150]
+    verdict, detail = compare(text, stock, native)
+    if verdict == "DIFF" and path.name in GARBAGE:
+        verdict, detail = "GARBAGE", GARBAGE[path.name] + "; " + detail[:90]
+    return name, path.name, verdict, detail
+
+
+if __name__ == "__main__":
+    wanted = sys.argv[1:]
+    todo = [item for item in listings() if not wanted or any(part in item[1].name for part in wanted)]
+    OUT.mkdir(parents=True, exist_ok=True)
+    print(f"{len(todo)} listings on stock and native ROM pairs, {LIMIT} s each at most", flush=True)
+    # Forked workers share the emulator settings and the build directory.
+    with get_context("fork").Pool(8) as pool:
+        results = pool.map(run, todo, chunksize=1)
+    counts = {}
+    for name, listing, verdict, detail in sorted(results):
+        counts[verdict] = counts.get(verdict, 0) + 1
+        if verdict not in ("SAME", "TIMING", "NOCHECK", "SKIP", "GARBAGE"):
+            print(f"{verdict:7} {name}/{listing:24} {detail}")
+    same, timing = counts.get("SAME", 0), counts.get("TIMING", 0)
+    print(", ".join(f"{count} {verdict}" for verdict, count in sorted(counts.items())))
+    print(f"{same} listings identical on both ROM pairs, {timing} timing-dependent ones ended alike, "
+          f"{counts.get('GARBAGE', 0)} read unwritten memory, {counts.get('SKIP', 0)} could not be "
+          f"tokenized, {counts.get('NOCHECK', 0)} never ask or end (nothing to compare)")
+    sys.exit(1 if counts.get("DIFF") or counts.get("ERROR") else 0)

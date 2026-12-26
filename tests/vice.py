@@ -27,9 +27,14 @@ def firmware(name):
 
 
 def symbol(name, label):
-    return next(int(line.split()[1], 16)
-                for line in Path("build", name, "rom.lbl").read_text().splitlines()
-                if line.endswith(" ." + label))
+    lines = Path("build", name, "rom.lbl").read_text().splitlines()
+    found = [int(line.split()[1], 16) for line in lines if line.endswith(" ." + label)]
+    assert found, label
+    if len(found) > 1 and name:
+        # A local label may share its name with an entry point (the native
+        # ROM has two "next"); the entry point stayed near its stock address.
+        found.sort(key=lambda address: abs(address - symbol("", label)))
+    return found[0]
 
 
 def check_cold_boot(extension="cart"):

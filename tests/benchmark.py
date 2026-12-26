@@ -80,7 +80,7 @@ def measure(rom, source):
 
 
 def main():
-    print(f'{"Setup":17} {"Workload":17} {"Stock":>10} {"Native":>10} {"Stock s":>8} {"Native s":>8} {"Delta":>7}')
+    print(f'{"Setup":17} {"Workload":17} {"Stock":>10} {"Native":>10} {"Stock s":>8} {"Native s":>8} {"Speed":>7}')
     timings = []
     for setup, body, source in programs():
         stock, expected = measure("", source)
@@ -88,10 +88,10 @@ def main():
         assert actual == expected, f"Screen, variables or strings differ: {source}"
         timings.append((native/stock-1, body))
         print(f"{setup:17} {body:17} {stock:10} {native:10} "
-              f"{stock/PAL_HZ:8.3f} {native/PAL_HZ:8.3f} {native/stock-1:+7.1%}")
+              f"{stock/PAL_HZ:8.3f} {native/PAL_HZ:8.3f} {stock/native:6.3f}x")
     worst, name = max(timings)
     faster = sum(delta < 0 for delta, _ in timings)
-    print(f"{len(timings)} matching results, {faster} faster. Largest time increase: {name} {worst:+.1%}")
+    print(f"{len(timings)} matching results, {faster} faster. Lowest speed: {name} {1/(1+worst):.3f}x")
 
 
 if __name__ == "__main__":

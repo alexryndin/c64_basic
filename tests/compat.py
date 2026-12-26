@@ -1,0 +1,110 @@
+"""Compare ROM behaviour against a separate stock C64, including stored values."""
+from vice import run, symbol
+
+
+cases = [
+    '10 FOR I=1 TO 5\n20 PRINT I;\n30 NEXT\nRUN\n',
+    '10 A=B:C$=D$:PRINT A;LEN(C$)\nRUN\n',
+    '10 FOR I=1 TO 5:GOSUB 12345:NEXT:END\n12345 PRINT I;:RETURN\nRUN\n',
+    'PRINT (4),INT(-1.5),SQR(4),2^3,2^-3\n',
+    '10 A=.123456789:B=-9876.54321:C=A/B:D=A*B:E=B+A:F=B-A\n'
+    '20 PRINT A;B;C;D;E;F\nRUN\n',
+    '10 A=LOG(2):B=EXP(.72):C=SIN(1):D=COS(2):E=TAN(3):F=ATN(4)\n'
+    '20 PRINT A;B;C;D;E;F\nRUN\n',
+    '10 A=RND(-9):B=RND(1):C=RND(1)\n20 PRINT A;B;C;RND(0+1)\nRUN\n',
+    'PRINT 1E-25;1E25;-.3;(.1+.2)-.3;1/3;5/7;ABS(-1);SGN(-1)\n',
+    '10 FOR I=-25 TO 25:S=S+I/7:T=T+I*I:U=U+SIN(I):NEXT\n'
+    '20 PRINT S;T;U\nRUN\n',
+    'PRINT "A"="B";"A"<"B";"B">"A";""="";"AB">"A";"X"<>"XY"\n',
+    '10 A$="ABC":B$=LEFT$(A$,2)+RIGHT$(A$,2)+MID$(A$,2,1)\n'
+    '20 PRINT B$;CHR$(65);ASC(A$);VAL("123.5");STR$(12);LEN(A$)\nRUN\n',
+    '10 DIM A$(5),B%(3,2),C(1):B%(3,2)=-1000:C(1)=3.25\n'
+    '20 FOR I=0 TO 5:A$(I)="ITEM"+STR$(I):NEXT:X$=A$(3)+"!"\n'
+    '30 PRINT FRE(0);A$(0);A$(3);X$;C(1);B%(3,2)\nRUN\n',
+    '10 DATA 3,"XY",-5:READ A,B$,C%:RESTORE:READ D\n'
+    '20 ON A-1 GOSUB 40,50:PRINT D;C%:END\n40 STOP\n50 PRINT B$:RETURN\nRUN\n',
+    '10 DEF FNF(X)=X*X+1:X=77:PRINT FNF(4);X\nRUN\n',
+    '10 TI$="123456":PRINT TI$;ST;TI(2);ST(2);TI$(1)\nRUN\n',
+    '10 FOR I=1 TO 5:PRINT I;:NEXT\n20 PRINT "END"\n15 PRINT "TEST"\n'
+    '10 PRINT "REPLACE"\n15\nLIST\nRUN\n',
+    '10 OPEN 1,3:PRINT#1,"SCREEN":CLOSE 1:PRINT "OK"\nRUN\n',
+    '10 PRINT 1/0\nRUN\n',
+    '10 PRINT 1E40\nRUN\n',
+    '10 PRINT (-2)^.5\nRUN\n',
+    '10 A$=4\nRUN\n',
+    '10 PRINT CHR$(147);TAB(4);"HI";SPC(3);"ABC"\n'
+    '20 FOR I=1 TO 32:PRINT I;" HELLO":NEXT\nRUN\n',
+    '10 A=7:B=9:PRINT A>B;A<B;A=B;A<>B;A<=B;A>=B;A=B-2;A=7 AND B=9\n'
+    '20 IF A<>B THEN PRINT "DIFFERENT"\nRUN\n',
+    'PRINT 4=4;4<>4;4>0;4<0;"ABC"<"ABD";"AB">="ABC";"">""\n',
+    '10 FOR I=8 TO -2 STEP -2:FOR J=1 TO 3:PRINT I+J;:NEXT J,I\nRUN 10\n',
+    '10 S=5:STOP\n20 PRINT "FINISH";S:END\nRUN\nCONT\n',
+    '10 PRINT "X":REM ABC:PRINT 2\n63999 PRINT "HELLO"\nLIST\nRUN\n64000 PRINT 1\n',
+    '65535 PRINT 1\n65536 PRINT 2\n99999 PRINT 3\nLIST\n',
+    '10 INPUT "PROMPT";A$,N:PRINT A$,N\nRUN\nXYZ,42\n',
+    '10 PRINT 1E-36;INT(-1E-37);INT(-1E-38);INT(1E-35);1.23456789E38\nRUN\n',
+    'PRINT 2^(-127.5)+3;EXP(-88.5)+4;2^(-127);2^(-128);EXP(-89)\n',
+    'PRINT 3=-(-3);A(1)=0;2^3^2;(2^3)^2;2^(3^2);0^0\n',
+    '10 A%=-32768:B%=32767:PRINT A%;B%;NOT B%;A% OR 3;B% AND 255\nRUN\n',
+    '10 PRINT 32768;65535;65536;99999999.9;999999999;1E9;1E-3;1E-2\nRUN\n',
+    '10 DIM A$(3):X$="1234567890":S$=X$+X$\n'
+    '20 FOR I=0 TO 600:A$(I AND 3)=STR$(I)+S$+S$+S$+S$:NEXT\n'
+    '30 PRINT FRE(0);LEN(A$(0));A$(2);S$\nRUN\n',
+    '10 DIM X$(4),Y%(5),Z(60):Z(60)=1.25:X$(2)="A"+"B":Y%(4)=-1\n'
+    '20 A=1:B=2:C=3:D=4:PRINT FRE(0);X$(2);Z(60);Y%(4)\nRUN\n',
+    # Allocating B, C and D shifts 255, 256, 257 or 512 bytes, including
+    # the array header. Check both ends of each overlapping copy.
+    '10 DIM A%(123):A%(0)=127:A%(123)=-456\n20 B=1:C=2:D=3:PRINT A%(0);A%(123);B;C;D\nRUN\n',
+    '10 DIM A$(82):A$(0)="LEFT":A$(82)="RIGHT"\n20 B=1:C=2:D=3:PRINT A$(0);A$(82);B;C;D\nRUN\n',
+    '10 DIM A(49):A(0)=127:A(49)=-456\n20 B=1:C=2:D=3:PRINT A(0);A(49);B;C;D\nRUN\n',
+    '10 DIM A(100):A(0)=127:A(100)=-456\n20 B=1:C=2:D=3:PRINT A(0);A(100);B;C;D\nRUN\n',
+    '10 DIM X(20000)\nRUN\n',
+    '10 A(11)=0\nRUN\n',
+    '10 OPEN 1,0:PRINT#1,"BAD":CLOSE1\nRUN\n',
+    '10 OPEN 2,2,0,CHR$(6)+CHR$(0)\n'
+    '20 PRINT PEEK(56):GET#2,A$:PRINT#2,"ABC";:CLOSE2:PRINT ST,PEEK(56)\nRUN\n',
+    '10 PRINT CHR$(147);:FOR I=0 TO 255:PRINT CHR$(I);:NEXT\n'
+    '20 PRINT CHR$(13);"END"\nRUN\n',
+    '10 PRINT CHR$(147);:FOR I=1 TO 26:PRINT CHR$(28);"LINE";I;:NEXT\n'
+    '20 PRINT CHR$(145);CHR$(157);CHR$(148);"X";CHR$(20);CHR$(17);"Y"\nRUN\n',
+    '10 TI$="235959":PRINT TI$;ST;TI(1)\nRUN\n',
+    '10 OPEN 1,3:CMD 1,"XYZ":PRINT "TEST":PRINT#1:CLOSE 1:PRINT ST\nRUN\n',
+    '10 PRINT "!":REM !LABEL:\n20 DATA !HELLO\n30 READ A$:PRINT A$\nLIST\nRUN\n',
+    'SYS 65517:PRINT PEEK(781),PEEK(782)\nSYS 65523:PRINT PEEK(781),PEEK(782)\n',
+    # SYS 59903 clears row X (including its colour RAM), as in Lander64.
+    '10 PRINT CHR$(147);:FOR I=1503 TO 1544:POKE I,42:NEXT\n'
+    '20 POKE646,1:POKE781,12:SYS59903\n'
+    '30 PRINT PEEK(1503);PEEK(1504);PEEK(1543);PEEK(1544)\nRUN\n',
+    '10 A=1\n' + ''.join(f'{i} REM {"A"*45}\n' for i in range(20, 32))
+    + '35 PRINT A\n10 A=7\n21\n29\nLIST\nRUN\n',
+]
+
+
+def check():
+    extension = "native"
+    for i, program in enumerate(cases):
+        orig, screen = run(program, extension=False)
+        test, actual = run(program, extension=extension)
+        assert orig[1024:2024] == test[1024:2024], (i, program, screen, actual)
+        # Only the low nibble of each colour RAM cell is stored.
+        assert all((a ^ b) & 15 == 0 for a, b in zip(orig[0xd800:0xdbe8], test[0xd800:0xdbe8])), program
+        end = int.from_bytes(orig[0x31:0x33], "little")
+        assert orig[0x2b:0x35] == test[0x2b:0x35], (program, orig[43:53], test[43:53])
+        assert orig[0x801:end] == test[0x801:end], (program, orig[0x801:end], test[0x801:end])
+        heap = int.from_bytes(orig[0x33:0x35], "little")
+        top = int.from_bytes(orig[0x37:0x39], "little")
+        assert orig[heap:top] == test[heap:top], (program, hex(heap), hex(top))
+    print(f"{extension}: {len(cases)} BASIC comparisons OK")
+    for first in range(1, 31, 3):
+        def display(part):
+            entry = symbol(part or "", "error")
+            program = "".join(f"POKE781,{i}:SYS{entry}\n" for i in range(first, first+3))
+            return run(program, extension=part)[1]
+        stock = display(False)
+        actual = display(extension).replace(str(symbol(extension, "error")), str(symbol("", "error")))
+        assert stock == actual, (first, stock, actual)
+    print(f"{extension}: all 30 errors OK")
+
+
+if __name__ == "__main__":
+    check()

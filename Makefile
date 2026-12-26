@@ -4,9 +4,9 @@ CA := $(BIN)/ca65
 LD := $(BIN)/ld65
 VICE := /usr/share/vice/C64
 
-.PHONY: all bootstrap original prototype size test run compact cartridge demo
+.PHONY: all bootstrap original prototype size test run compact cartridge demo native test-native run-native benchmark test-games
 .DELETE_ON_ERROR:
-all: original prototype cartridge size
+all: native prototype cartridge size
 
 bootstrap:
 	bash tools/bootstrap.sh
@@ -28,6 +28,23 @@ build/basic.bin build/kernal.bin build/rom.lbl build/rom.map &: build/basic.o bu
 original: build/basic.bin build/kernal.bin
 	cmp build/basic.bin $(VICE)/basic-901226-01.bin
 	cmp build/kernal.bin $(VICE)/kernal-901227-03.bin
+
+native: original build/opcodes.inc build/messages.bin
+	python3 tools/native.py
+
+run-native: native
+	python3 tests/vice.py --native --interactive
+
+benchmark: native
+	python3 -u tests/benchmark.py
+
+test-games: native
+	python3 -u tests/games.py
+
+test-native: native
+	python3 -u tests/vice.py --native
+	python3 -u tests/compat.py
+	python3 -u tests/peripherals.py
 
 build/rom.inc: build/rom.lbl tools/symbols.py
 	python3 tools/symbols.py > $@.tmp
@@ -51,7 +68,7 @@ build/inline.crt: build/easyflash.bin Makefile
 
 cartridge: build/inline.crt
 
-demo: original cartridge
+demo: native cartridge
 	python3 tests/vice.py --demo
 
 prototype: build/inline.bin
@@ -63,15 +80,17 @@ size: build/rom.map build/inline.bin build/basic.bin build/easyflash.bin
 
 compact: original build/compact.bin
 
-build/compact.bin: build/basic.bin src/messages.s tools/messages.py tools/compact.py
-	python3 tools/messages.py
+build/messages.bin: tools/messages.py build/basic.bin
+	python3 $<
+
+build/compact.bin: build/basic.bin src/messages.s build/messages.bin tools/compact.py
 	$(CA) --bin-include-dir build src/messages.s -o build/messages.o
 	$(LD) -t none -S 0xa19e -o build/messages.patch build/messages.o
 	python3 tools/compact.py
 	python3 $(ROM)/checksum.py --new $@ 0xa0 0x1f52
 
-test: all compact
-	python3 tests/vice.py
+test: all compact test-native
+	python3 -u tests/vice.py
 
-run: all
+run: original cartridge
 	python3 tests/vice.py --interactive

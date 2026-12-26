@@ -1,0 +1,288 @@
+"""Replay published C64 games on both PAL ROM pairs, with a real emulated 1541."""
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+import re
+import shutil
+import subprocess
+from urllib.request import urlopen
+
+from benchmark import PAL_HZ
+from vice import environment, firmware, symbol, workspace
+
+
+# Download only for the explicit test-games target. Keep the original media
+# outside the repository and give each emulator a disposable disk.
+SOURCES = {
+    "sellit.txt": (
+        "JOKUE2002/C64-Game/fd82f050b80ff725cea55f7cc6db884a813550b6/mainprogramc64.txt",
+        "2bf2e3f72b6793ef78d30637f169117718119ad2b481cd357e53c48847f0397f"),
+    "adventure.prg": (
+        "omiq/basic-adventure/46a2206cd1304a0189978fb771e352914dbe8d66/build/adv1.prg",
+        "1eca9712910759bbc65f979dacbae5bc332cba43ffa4203267a4ea4bd3757ea2"),
+    "poker.bas": (
+        "TS225/Basic-poker/d781c5dc4ea450e623e721817965c3b27984b16e/poker.bas",
+        "71ea21654dedbecde2db27d745b85c56f989a0ff299ce3cff8c48053b5466d0c"),
+    "lander64.bas": (
+        "rosdec/lander64/7be513ccf04d21a3cd9bd06f866835e8217542a8/contest/lander64.bas",
+        "8181a1efbb7ee41b66b3f980d8411cbe6343cf01df30a19bff60436463dd640a"),
+    "blackjack.d64": (
+        "carloBarazzetta/CARD_Games_C64/7f116c2ace5b73d2c87d2746522c76ec93cfc427/BlackJack.D64",
+        "ccd0e26c9c1bf2296d534d56ce80e70270199b3306fcc78e120e6936145e4930"),
+    "briscola.d64": (
+        "carloBarazzetta/CARD_Games_C64/7f116c2ace5b73d2c87d2746522c76ec93cfc427/Briscola.D64",
+        "3491a51ea347825fc2a5ca74415e1f957ce5ff14980260adf2874cf3efe5e3c0"),
+}
+
+
+def disk_image(name):
+    source = Path(".deps/games", name)
+    path, digest = SOURCES[name]
+    cached = source.exists()
+    if cached:
+        data = source.read_bytes()
+    else:
+        with urlopen("https://raw.githubusercontent.com/" + path, timeout=30) as response:
+            data = response.read()
+    if sha256(data).hexdigest() != digest:
+        raise ValueError(f"{name}: unexpected SHA-256")
+    if not cached:
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_bytes(data)
+    if source.suffix == ".d64":
+        return source
+    prg = source
+    if source.suffix != ".prg":
+        prg = workspace / (source.stem + ".prg")
+        # petcat writes unshifted PETSCII letters from lower-case ASCII.
+        subprocess.run(["petcat", "-w2", "-o", prg], input=data.lower(), check=True)
+    disk = workspace / (source.stem + ".d64")
+    subprocess.run(["c1541", "-format", "games,64", "d64", disk, "-write", prg, source.stem],
+                   check=True, stdout=subprocess.DEVNULL)
+    return disk
+
+
+@dataclass(frozen=True)
+class Step:
+    routine: str
+    line: int
+    keys: str = ""
+    text: str = ""
+    skip: int = 0
+    random_calls: int = 0
+
+
+def sellit():
+    yield Step("get", 51, "N", "(N)EUES SPIEL")
+    # Order two Audi Quattros and one Audi 80. Wrap to the Buy command.
+    for key in " ++D+AA":
+        yield Step("get", 300, key)
+    yield Step("get", 300, " ", "AUDI QUATTRO $ 20000 2 AUDI 80 $ 18000 1")
+    # Switch to the sale price menu and change the multiplier.
+    for key in "DDD DD ":
+        yield Step("get", 300, key, "KONTO: 942000")
+    yield Step("get", 300, text="PREIS-MULTIPLIKATOR: 150%")
+
+
+def adventure():
+    # Let the entire 1000-cell intro and its colours render, including
+    # the 2000 GETs that poll for an early exit.
+    yield Step("get", 71, " ", "PRESS A KEY", skip=2000)
+    yield Step("get", 257, " ", "MURDER HOUSE")
+    for command, response in [
+        ("S", ""), ("USE MATCHES", "FURNACE ROARS"), ("E", ""),
+        ("GET KEY", "GOT THE KEY"), ("I", "KEY"), ("W", ""), ("S", ""),
+        ("USE KEY", "DOOR HAS UNLOCKED"), ("S", "CONGRATULATIONS"),
+    ]:
+        yield Step("input", 27, command + "\r", "WHAT NOW?")
+        if response:
+            yield Step("get", 71, " ", response)
+    yield Step("input", 27, "Q\r", "WHAT NOW?")
+    yield Step("endcon", 330, text="GOODBYE!")
+
+
+def poker():
+    for bet, hold in [(5, "1 3"), (10, "2 4 5"), (7, "1"), (9, "1 2 3 4 5"), (15, "3 5")]:
+        yield Step("input", 210, f"{bet}\r", "ENTER YOUR BET")
+        yield Step("input", 300, hold + "\r", "HOLD WHICH CARDS")
+        yield Step("get", 600, "X" if bet == 15 else " ", "X QUITS")
+    yield Step("endcon", 610, text="THANKS FOR PLAYING")
+
+
+def lander():
+    # No thrust. Inspect the flight at three calls to SYS 59903.
+    yield Step("csys", 1910)
+    yield Step("csys", 1910, skip=19)
+    yield Step("csys", 1910, skip=19)
+    yield Step("endcon", 2200, text="CRASHED")
+
+
+def blackjack():
+    # The original multi-file loader installs the CARD extension at $C08A.
+    yield Step("get", 200, "I", "PER GIOCARE", random_calls=400)
+    yield Step("get", 450, " ", "ISTRUZIONI:")
+    yield Step("inlin", 520, "1\r", "QUANTI GIOCATORI")
+    yield Step("inlin", 570, "SAM\r", "NOME")
+    yield Step("get", 610, "S", "TUTTO O.K.")
+    yield Step("inlin", 640, "100\r", "QUANTI SOLDI")
+    yield Step("get", 670, "S", "TUTTO O.K.")
+    yield Step("inlin", 730, "10\r", "QUANTO PUNTI")
+    yield Step("get", 770, "S", "TUTTO O.K.")
+    yield Step("get", 1120, "B", "BASTA", random_calls=40)
+    yield Step("get", 1300, text="RISULTATO")
+
+
+def briscola():
+    yield Step("get", 200, "G", "PER GIOCARE", random_calls=400)
+    yield Step("inlin", 504, "SAM\r", "COME TI CHIAMI")
+    for turn, key in enumerate("123" * 6 + "12"):
+        yield Step("get", 20010, key, "TOCCA A TE", random_calls=0 if turn else 40)
+    yield Step("get", 1430, "N", "UN'ALTRA SFIDA")
+    yield Step("endcon", 1450, text="CIAO")
+
+
+def keyboard(keys, loop):
+    # Feed the actual KERNAL queue at GET / INPUT, without any host timing.
+    # For long commands wait until the line editor has consumed ten bytes.
+    while keys:
+        chunk, keys = keys[:10], keys[10:]
+        yield "> 0277 " + chunk.encode("ascii").hex(" ")
+        yield f"> 00c6 {len(chunk):02x}"
+        if keys:
+            yield f"break {loop:04x}"
+            yield "ignore 1 $a"
+            yield "x"
+            yield "delete 1"
+
+
+def replay(rom, image, steps, samples=None):
+    disk = workspace / "drive.d64"
+    shutil.copyfile(image, disk)
+    script = workspace / "game.mon"
+    commands = ["delete 1"]
+    card_game = image.stem in ("blackjack", "briscola")
+    if card_game:
+        # Exclude the loader and its three additional disk transfers.
+        commands.append("until c08a")
+    commands.append("stopwatch reset")
+    loop = symbol(rom, "loop3")
+    rnd = symbol(rom, "strnex")
+    reads = iter(samples or ())
+    dumps = []
+    for number, step in enumerate(steps):
+        # RND(0) samples four CIA bytes. Record them on stock ROMs, then
+        # replay just these inputs before normalisation, not the result.
+        # Also play once on native ROMs with the actual emulated timers.
+        if not rom or samples is not None:
+            for _ in range(step.random_calls):
+                commands.append(f"until {rnd:04x}")
+                commands.append("m 0062 0065" if not rom else "> 0062 " + next(reads))
+        pc = symbol(rom, step.routine)
+        if step.skip:
+            commands += [f"break {pc:04x}", f"ignore 1 ${step.skip:x}", "x", "delete 1"]
+        else:
+            commands.append(f"until {pc:04x}")
+        dump = workspace / f"{rom}-{number}.bin"
+        dump.unlink(missing_ok=True)
+        dumps.append(dump)
+        commands += ["stopwatch", f'bsave "{dump}" 0 0000 ffff']
+        commands.extend(keyboard(step.keys, loop))
+    script.write_text("\n".join(commands + ["quit", ""]))
+    # Sell It's character set at $3000-$3fff overlaps its arrays at the
+    # default load address. Move the BASIC start on both machines.
+    prefix = "poke44,64:poke16384,0:new\\n" if image.stem == "sellit" else ""
+    args = ["x64sc", "-default", "-pal", *firmware(rom), "-console", "-nativemonitor",
+            "+sound", "-warp", "-drive8truedrive", "+trapdevice8", "-8", disk,
+            "-limitcycles", "180000000", "-initbreak", hex(symbol(rom, "run")),
+            "-moncommands", script, "-keybuf", prefix + 'load"*",8\\nrun\\n']
+    proc = subprocess.run(args, env=environment(), stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
+    output = proc.stdout.decode(errors="replace")
+    cycles = [int(x) for x in re.findall(r"Stopwatch:\s+(\d+)", output)]
+    if proc.returncode or len(cycles) != len(steps) or "ERROR --" in output:
+        Path("build/game.log").write_text(output)
+        raise RuntimeError(f"{image.name} {rom or 'stock'} stopped at step {len(cycles)}; see build/game.log")
+    snapshots = [dump.read_bytes() for dump in dumps]
+    for step, ram in zip(steps, snapshots):
+        line = int.from_bytes(ram[57:59], "little")
+        screen = display(ram)
+        assert line == step.line and step.text in screen, (rom, step, line, screen)
+    if image.stem == "blackjack":
+        assert re.search(r"SAM (VINTO 110|PERSO 90)", display(ram)), display(ram)
+    if image.stem == "briscola":
+        player, computer = scores(ram)
+        assert player + computer == 120, (player, computer)
+    recorded = re.findall(r"^>C:0062\s+([0-9a-f]{2}(?: [0-9a-f]{2}){3})", output, re.M | re.I)
+    if not rom:
+        assert len(recorded) == sum(step.random_calls for step in steps)
+    return cycles[-1], snapshots, recorded
+
+
+def display(ram):
+    codes = (c & 127 for c in ram[1024:2024])
+    return " ".join("".join(chr(c+64 if c < 32 else c) for c in codes).split())
+
+
+def scores(ram):
+    # Briscola clears the screen before the rematch prompt. Read the
+    # two nonnegative BASIC numbers PG and PC from the scalar table.
+    start = int.from_bytes(ram[45:47], "little")
+    end = int.from_bytes(ram[47:49], "little")
+    table = {ram[i:i+2]: ram[i+2:i+7] for i in range(start, end, 7)}
+    for name in (b"PG", b"PC"):
+        value = table[name]
+        mantissa = int.from_bytes(value[1:], "big")
+        assert mantissa < 2**31 or not value[0]
+        score = (mantissa + 2**31) * 2**(value[0] - 160) if value[0] else 0
+        assert int(score) == score
+        yield int(score)
+
+
+def state(ram, name):
+    start, variables, arrays, end, heap = (
+        int.from_bytes(ram[i:i+2], "little") for i in range(43, 53, 2))
+    assert 0x801 <= start < variables <= arrays <= end <= heap <= 0xa000
+    regions = {
+        "screen": ram[1024:2024],
+        "colour": bytes(c & 15 for c in ram[0xd800:0xdbe8] + ram[0xd020:0xd022]),
+        "pointers": ram[43:53],
+        "program": ram[start:variables],
+        "variables": ram[variables:arrays],
+        "arrays": ram[arrays:end],
+        "strings": ram[heap:0xa000],
+    }
+    playing_shop = name == "sellit.txt" and int.from_bytes(ram[57:59], "little") == 300
+    if name == "lander64.bas" or playing_shop:
+        regions["sprites"] = ram[832:960] + ram[2040:2042] + ram[0xd000:0xd004]
+    if playing_shop:
+        regions["charset"] = ram[0x3000:0x4000]
+    if name in ("blackjack.d64", "briscola.d64"):
+        regions["card symbols"] = ram[0x800:0x1000]
+        regions["RND seed"] = ram[0x8b:0x90]
+    return regions
+
+
+def compare(name, scenario):
+    image = disk_image(name)
+    steps = list(scenario())
+    stock, expected, samples = replay("", image, steps)
+    if samples:
+        replay("native", image, steps)
+    native, actual, _ = replay("native", image, steps, samples)
+    for step, ref, test in zip(steps, expected, actual):
+        left, right = state(ref, name), state(test, name)
+        for region in left:
+            assert left[region] == right[region], (name, step, region, display(test))
+    detail = f"  {len(samples)} CIA samples replayed" if samples else ""
+    if name == "briscola.d64":
+        detail += "  score " + ":".join(map(str, scores(actual[-1])))
+    print(f"{name:16} {len(steps):3} checks  {stock/PAL_HZ:8.3f}s  {native/PAL_HZ:8.3f}s  "
+          f"{stock/native:.3f}x{detail}")
+
+
+if __name__ == "__main__":
+    print("PAL, VICE x64sc:             stock     native    speed")
+    for name, scenario in [("sellit.txt", sellit), ("adventure.prg", adventure),
+                           ("poker.bas", poker), ("lander64.bas", lander),
+                           ("blackjack.d64", blackjack), ("briscola.d64", briscola)]:
+        compare(name, scenario)

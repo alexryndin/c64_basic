@@ -1,0 +1,207 @@
+; Share the 16-bit accumulator with the assembler. Keep the original
+; line-number guard (including its 63999 limit and error path).
+;@ linget let
+linget ldx #0
+    stx linnum
+    stx linnum+1
+morlin bcs ongrts
+    sbc #$2f
+    ldy linnum+1
+    cpy #25
+    bcs snerr3
+    jsr decsafe
+    jmp morlin
+; Line numbers enter at DECSAFE. The assembler also accepts powers
+; of two. Check for overflow, including the final digit of 65536.
+accum16 cpx #10
+    beq decimal
+    pha
+    txa
+:   lsr
+    bcs adddigit
+    asl linnum
+    rol linnum+1
+    bcc :-
+numoverflow jmp fcerr
+decimal ldy linnum+1
+    ; At most $19ff before scaling: the product by five fits in
+    ; 16 bits. Only doubling and adding the digit can still overflow.
+    cpy #26
+    bcs numoverflow
+decsafe pha
+    lda linnum
+    asl
+    rol linnum+1
+    asl
+    rol linnum+1
+    ; Multiply by five, then double. Keep the high byte in A.
+    adc linnum
+    sta linnum
+    tya
+    adc linnum+1
+    asl linnum
+    rol
+    sta linnum+1
+    bcs numoverflow
+adddigit pla
+    clc
+    adc linnum
+    sta linnum
+    bcc :+
+    inc linnum+1
+    beq numoverflow
+:   jmp chrget
+
+; TENEXP is at most 9 here. Neither shift nor the sum of ten times
+; TENEXP and an ASCII digit can carry, so SBC also subtracts one.
+;@ mlex10 mlexmi
+mlex10 asl
+    asl
+    adc tenexp
+    asl
+    ldy #0
+    adc (txtptr),y
+    sbc #'0'-1
+
+;@ get gettty
+inputchan jsr getbyt
+    jsr chkcom
+    stx channl
+    jmp coin
+get jsr errdir
+    cmp #'#'
+    bne gettty
+    jsr chrget
+    jsr inputchan
+zz2=buf+1
+;@ inputn iodone
+inputn jsr inputchan
+    jsr notqti
+
+;@ cmd saveit
+cmd jsr getbyt
+    beq saveit
+    jsr chkcom
+
+; EVAL has just checked the first character and reset X. Skip the
+; repeated CHRGOT and letter checks on the variable-read path.
+;@ tstrom qstatv
+isvar stx dimflg
+    sta varnam
+    jsr ptrgt3
+isvret sta facmo
+    sty faclo
+    bit intflg
+    bmi integer
+    ; Only the zero descriptor can denote a system variable. This
+    ; excludes arrays such as TI(0) and ST(1).
+    cmp #<zero
+    bne ordinary
+    cpy #>zero
+    bne ordinary
+    ldx varnam
+    ldy varnam+1
+    cpx #'T'
+    bne qstatv
+    tya
+    and #$7f
+    cmp #'I'
+    bne ordinary
+    jsr rdtim
+    stx facmo
+    sty facmoh
+    sta faclo
+    ldy #0
+    sty facho
+    bit valtyp
+    bmi timestr
+    tya
+    ldx #160
+    jmp floatb
+timestr sty tenexp
+    dey
+    sty fbufpt
+    ldy #6
+    sty deccnt
+    ldy #15
+    jsr foutim
+    jmp timstr
+integer ldy #0
+    lda (facmo),y
+    tax
+    iny
+    lda (facmo),y
+    tay
+    txa
+    jmp givayf
+;@ qstatv isfun
+qstatv cpx #'S'
+    bne ordinary
+    cpy #'T'
+    bne ordinary
+    jsr readst
+    jmp float
+ordinary bit valtyp
+    bpl gomovf
+    lda #0
+    sta facov
+    rts
+gomovf lda facmo
+    ldy faclo
+    jmp movfm
+
+; PTRGT2 is the DEF FN entry with the high bit of the name set.
+;@ ptrget ptrgt3
+ptrget ldx #0
+ptrgt1 stx dimflg
+    jsr chrgot
+    sta varnam
+ptrgt2 jsr isletc
+    bcc interr
+
+;@ isletc isletc
+interr
+gobadv jmp snerr
+;@ notevl qstavr
+notevl lda varnam
+    ldy varnam+1
+    cmp #'T'
+    bne qstavr
+    cpy #$c9
+    beq ldzr
+    cpy #$49
+    beq gobadv
+
+; Compare each character only after checking both descriptor lengths.
+;@ strcmp docmp
+strcmp lda #0
+    sta valtyp
+    dec opmask
+    jsr frefac
+    sta dsctmp
+    stx dsctmp+1
+    sty dsctmp+2
+    lda argmo
+    ldy argmo+1
+    jsr fretmp
+    sta argexp
+    ldy #0
+nxtcmp cpy argexp
+    beq lengths
+    cpy dsctmp
+    beq greater
+    lda (index),y
+    cmp (dsctmp+1),y
+    bne unequal
+    iny
+    bne nxtcmp
+lengths cpy dsctmp
+    bne unequal
+    ldx #0
+    beq qcomp
+unequal bcc less
+greater ldx #$ff
+    bcs docmp
+less ldx #1
+qcomp bmi docmp
+    clc

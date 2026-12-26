@@ -21,25 +21,42 @@ def environment():
                 XDG_STATE_HOME=str(home / ".local/state"))
 
 
-def check_cold_boot():
-    # No monitor, generated ROMs, or RAM loader. Only the assembled 6510
+def firmware(name):
+    return ["-basic", str(Path("build", name, "basic.bin").resolve()),
+            "-kernal", str(Path("build", name, "kernal.bin").resolve())]
+
+
+def symbol(name, label):
+    return next(int(line.split()[1], 16)
+                for line in Path("build", name, "rom.lbl").read_text().splitlines()
+                if line.endswith(" ." + label))
+
+
+def check_cold_boot(extension="cart"):
+    # No monitor or RAM loader. Only the assembled 6510
     # program can signal success by writing 42 to VICE's debug port.
     program = ("10 !org $c000\n20 !lda #42\n30 !sta $d7ff\n40 !rts\n"
                "50 !end\n60 sys49152\nrun\n")
     for standard in ("-pal", "-ntsc"):
-        args = ["x64sc", "-default", "-console", standard, "+sound", "-warp",
-                "+easyflashcrtwrite", "-cartcrt", "build/inline.crt", "-debugcart",
+        media = (firmware("native") if extension == "native" else
+                 ["+easyflashcrtwrite", "-cartcrt", "build/inline.crt"])
+        args = ["x64sc", "-default", "-console", standard, "+sound", "-warp", *media, "-debugcart",
                 "-limitcycles", "7000000", "-keybuf", program.replace("\n", "\\n")]
         result = subprocess.run(args, env=environment(), capture_output=True, timeout=15)
         assert result.returncode == 42, (standard, result.stdout, result.stderr)
-    print("PAL and NTSC cold boots OK with only the cartridge attached")
+    print(f"{extension}: PAL and NTSC cold boots OK")
 
 
-def run(program, interactive=False, extension="cart", rom="basic.bin", disk=None):
+def run(program, interactive=False, extension="cart", rom="basic.bin", disk=None,
+        tape=None, record=False, extra_args=(), stop_at=None):
     args = ["x64sc", "-default", "-basic", str((Path("build") / rom).resolve()),
             "-kernal", str(Path("build/kernal.bin").resolve())]
     monitor = []
-    if extension == "cart":
+    start = 0xa474
+    if extension == "native":
+        args = ["x64sc", "-default", *firmware(extension)]
+        start = symbol(extension, "readyx")
+    elif extension == "cart":
         # VICE 3.10's flash writeback resets the CRT subtype and title.
         args += ["+easyflashcrtwrite", "-cartcrt", str(Path("build/inline.crt").resolve())]
     elif extension == "ram":
@@ -49,17 +66,26 @@ def run(program, interactive=False, extension="cart", rom="basic.bin", disk=None
         raise ValueError(extension)
     if disk:
         args += ["-8", str(disk)]
+    if tape:
+        args += ["+trapdevice1", "-1", str(tape)]
+        monitor.append("tapectrl 4" if record else "tapectrl 1")
+    args += extra_args
     if not interactive:
-        args += ["-console", "-nativemonitor", "+sound", "-warp", "-limitcycles", "30000000"]
-        monitor += ["break cfff"]
-        program += "sys53247\n"
+        args += ["-console", "-nativemonitor", "+sound", "-warp", "-limitcycles",
+                 "100000000" if tape else "30000000"]
+        if stop_at is None:
+            stop_at = 0xcfff
+            program += "sys53247\n"
+        monitor.append(f"break {stop_at:04x}")
     if monitor:
         monitor += ["delete 1", "x"]
+        if tape:
+            monitor.append("tapectrl 0")
         if not interactive:
             monitor += [f'bsave "{workspace}/dump.bin" 0 0000 ffff', "quit"]
         script = workspace / "start.mon"
         script.write_text("\n".join(monitor) + "\n")
-        args += ["-initbreak", "0xa474", "-moncommands", str(script)]
+        args += ["-initbreak", hex(start), "-moncommands", str(script)]
     args += ["-keybuf", program.lower().replace("\n", "\\n")]
     env = environment()
     if interactive:
@@ -68,7 +94,7 @@ def run(program, interactive=False, extension="cart", rom="basic.bin", disk=None
     dump = workspace / "dump.bin"
     dump.unlink(missing_ok=True)
     result = subprocess.run(args, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, timeout=15)
+                            stderr=subprocess.STDOUT, timeout=30 if tape or extra_args else 15)
     Path("build/vice.log").write_bytes(result.stdout)
     if result.returncode or not dump.exists():
         raise RuntimeError(result.stdout.decode(errors="replace")[-1800:])
@@ -100,12 +126,13 @@ def check_opcodes(extension):
     for pos in range(0, len(cases), 15):
         lines = [name + forms[mode] for name, mode in cases[pos:pos+15]]
         source = "\n".join(lines + ["TARGET:", "RTS", ""])
-        Path("build/reference.s").write_text(source)
-        subprocess.run([".deps/cc65/bin/ca65", "build/reference.s", "-o",
-                        "build/reference.o"], check=True)
+        reference = workspace / "reference.s"
+        reference.write_text(source)
+        subprocess.run([".deps/cc65/bin/ca65", reference, "-o",
+                        reference.with_suffix(".o")], check=True)
         subprocess.run([".deps/cc65/bin/ld65", "-t", "none", "-S", "0xc000",
-                        "build/reference.o", "-o", "build/reference.bin"], check=True)
-        expected = Path("build/reference.bin").read_bytes()
+                        reference.with_suffix(".o"), "-o", reference.with_suffix(".bin")], check=True)
+        expected = reference.with_suffix(".bin").read_bytes()
         program = "10 !ORG $C000\n" + "".join(
             f"{i} ! {line}\n" for i, line in enumerate(source.splitlines(), 20))
         ram, screen = run(program + "99 !END\nRUN\n", extension=extension)
@@ -114,7 +141,7 @@ def check_opcodes(extension):
     print(f"{extension}: 151 official opcode encodings match ca65")
 
 
-def check_basic():
+def check_basic(extensions=("cart", "ram")):
     program = """10 FOR I=1 TO 5:S=S+I:NEXT
 20 DATA 4,"TEST":READ N,A$
 30 IF S<>15 THEN STOP
@@ -124,15 +151,15 @@ LIST
 RUN
 """
     snapshots = []
-    for extension in (False, "cart", "ram"):
+    for extension in (False, *extensions):
         ram, screen = run(program, extension=extension)
         assert "TEST 60" in screen and "ERROR" not in screen, screen
         snapshots.append(ram[0x801:int.from_bytes(ram[45:47], "little")])
-    assert snapshots[0] == snapshots[1] == snapshots[2]
+    assert len(set(snapshots)) == 1
     print("BASIC V2 token stream and program results match")
 
 
-def check_labels():
+def check_labels(extension="cart"):
     ram, screen = run("""10 !ORG $C000
 50 ! BNE LOOP
 30 ! LOOP:
@@ -146,19 +173,98 @@ def check_labels():
 110 !END
 RUN
 LIST
-""")
+""", extension=extension)
     assert ram[0xc000:0xc00e] == bytes.fromhex("4c06c0 e8 d0fd a203 bd0004 29ff 60"), screen
     assert "90 ! AND #255 ; AND:OR" in screen
     print("LIST, out-of-order input, forward and backward references OK")
 
 
-def check_memory():
-    ram, screen = run("")
+def check_native_control_flow():
+    # BRK invokes the KERNAL warm start. Edit the same program and run
+    # a second time without reinstalling anything or resetting the machine.
+    ram, screen = run('10 !ORG $C000\n20 !BRK\n30 !NOP\n40 !RTS\n50 !END\n'
+                      '60 SYS49152\nRUN\nLIST\n20 !LDA #42\nRUN\nPRINT PEEK(780)\n',
+                      extension="native")
+    assert "20 !BRK" in screen and "PRINT PEEK(780) 42" in " ".join(screen.split()), screen
+    assert ram[0xc000:0xc004] == bytes.fromhex("a92a ea 60")
+    # Extremes of a signed displacement, absolute fallback for short
+    # addresses, the final writable byte and a second block in a loop.
+    ram, screen = run('10 !ORG $C000\n20 !BNE $C081\n30 !BEQ $BF84\n'
+                      '40 !LDA $01,Y\n50 !JMP $FF\n60 !END\n'
+                      '70 FOR I=1 TO 2:GOSUB 100:NEXT:PRINT I:END\n'
+                      '100 !ORG $CFFF\n110 !RTS\n120 !END\n130 RETURN\nRUN\n',
+                      extension="native")
+    assert ram[0xc000:0xc00a] == bytes.fromhex("d07f f080 b90100 4cff00"), screen
+    assert ram[0xcfff] == 0x60 and "RUN 3 READY." in " ".join(screen.split()), screen
+    _, screen = run('!ORG $C000\n', extension="native")
+    assert "ILLEGAL DIRECT ERROR" in " ".join(screen.split()), screen
+    print("native: warm start, multiple blocks, FOR/GOSUB and branch limits OK")
+
+
+def check_native_extension():
+    # Install a tiny BASIC extension like the ones on 1980s game disks.
+    # Hook IGONE, parse "#expression,expression" at the stock entry points,
+    # and pass ordinary statements to NGONE. No downloaded games needed.
+    ram, screen = run("""10 !ORG $C000
+20 ! LDY #1
+30 ! LDA ($7A),Y
+40 ! CMP #$23
+50 ! BEQ CUSTOM
+60 ! JMP $A7E4
+70 ! CUSTOM:
+80 ! JSR $73
+90 ! JSR $B79B
+100 ! STX $C100
+110 ! JSR $AEFD
+120 ! JSR $B79E
+130 ! STX $C101
+140 ! JMP $A7AE
+150 !END
+160 !ORG $C080
+170 ! LDA #0
+180 ! STA $0308
+190 ! LDA #$C0
+200 ! STA $0309
+210 ! RTS
+220 !END
+230 SYS 49280
+240 #3+4,6*7:PRINT PEEK(49408);PEEK(49409)
+250 #1
+260 #1,256
+RUN
+RUN 260
+""", extension="native")
+    text = " ".join(screen.split())
+    assert ram[0x308:0x30a] == b"\x00\xc0"
+    assert "RUN 7 42 ?SYNTAX ERROR IN 250" in text, text
+    assert "?ILLEGAL QUANTITY ERROR IN 260" in text, text
+    print("native: $0308 extension, byte arguments and errors OK")
+
+
+def check_memory(extension="cart"):
+    def execute(program):
+        return run(program, extension=extension)
+
+    ram, screen = execute("")
     assert "38911 BASIC BYTES FREE" in screen
     assert ram[0x37:0x39] == b"\x00\xa0"
     assert ram[0x2b:0x2d] == b"\x01\x08"
-    assert ram[0x304:0x306] != b"\x7c\xa5"
-    assert ram[0x308:0x30a] != b"\xe4\xa7"
+    if extension == "native":
+        def vectors(address, names):
+            for i, name in enumerate(names.split()):
+                start = address + 2*i
+                assert int.from_bytes(ram[start:start+2], "little") == symbol(extension, name), name
+
+        vectors(0x003, "flpint givayf")
+        vectors(0x300, "nerror nmain ncrnch nqplop ngone neval")
+        vectors(0x314, "key timb nnmi nopen nclose nchkin nckout nclrch nbasin nbsout "
+                       "nstop ngetin nclall timb nload nsave")
+        assert ram[0xb2:0xb4] == b"\x3c\x03"  # Datasette buffer
+        assert ram[0xa000:0xc000] == Path("build/native/basic.bin").read_bytes()
+        assert ram[0xe000:] == Path("build/native/kernal.bin").read_bytes()
+    else:
+        assert ram[0x304:0x306] != b"\x7c\xa5"
+        assert ram[0x308:0x30a] != b"\xe4\xa7"
     # Move the entire BASIC source (and therefore the symbol table) under ROML.
     program = """POKE43,1:POKE44,128:POKE32768,0:NEW
 10 !ORG $C000
@@ -175,13 +281,13 @@ def check_memory():
 RUN
 RUN
 """
-    ram, screen = run(program)
+    ram, screen = execute(program)
     assert ram[0x2b:0x2d] == b"\x01\x80"
     assert ram[0xc000:0xc00c] == bytes.fromhex("4c04c0 ea a944 8d0004 d0f8 60"), screen
     assert screen.count("DONE") == 3 and "ERROR" not in screen, screen
     # More than 128 labels; cross a page boundary in the table.
     labels = "".join(f"{30+i} !L{chr(65+i//26)}{chr(65+i%26)}:\n" for i in range(131))
-    ram, screen = run("10 !ORG $C000\n20 !JMP LFA\n" + labels
+    ram, screen = execute("10 !ORG $C000\n20 !JMP LFA\n" + labels
                       + "200 !RTS\n210 !END\nRUN\n")
     assert ram[0xc000:0xc004] == bytes.fromhex("4c03c060"), screen
     block = """10 !ORG $C000
@@ -190,65 +296,100 @@ RUN
 40 ! BNE START
 50 !END
 """
-    ram, screen = run('5 DIM A%(16000):A%(16000)=32767:A$="MEMORY"+" OK"\n'
+    ram, screen = execute('5 DIM A%(16000):A%(16000)=32767:A$="MEMORY"+" OK"\n'
                       + block + "60 PRINT A$;A%(16000)\nRUN\n")
     assert ram[0x32] >= 128 and ram[0x37:0x39] == b"\x00\xa0"
     assert ram[0xc000:0xc004] == bytes.fromhex("a902 d0fc")
     assert "MEMORY OK 32767" in screen, screen
     for available in (3, 4):
-        ram, screen = run(f"5 POKE51,PEEK(49)+{available}:POKE52,PEEK(50)\n"
+        ram, screen = execute(f"5 POKE51,PEEK(49)+{available}:POKE52,PEEK(50)\n"
                           + block + "RUN\n")
         if available == 3:
             assert "OUT OF MEMORY ERROR IN 20" in " ".join(screen.split()), screen
         else:
             assert ram[0xc000:0xc004] == bytes.fromhex("a902 d0fc"), screen
-    print("Cartridge: upper RAM, repeated RUN, arrays, strings and symbol bounds OK")
+    print(f"{extension}: upper RAM, repeated RUN, arrays, strings and symbol bounds OK")
 
 
-def check_disk(export=False):
+def check_disk(export=False, extension="cart"):
     with tempfile.TemporaryDirectory(dir="build") as directory:
         disk = Path(directory).resolve() / "test.d64"
         subprocess.run(["c1541", "-format", "inline,01", "d64", str(disk)],
                        check=True, stdout=subprocess.DEVNULL)
         program = Path("examples/border.bas").read_text()
-        before, screen = run(program + 'SAVE"DEMO",8\n', disk=disk)
+        before, screen = run(program + 'SAVE"DEMO",8\n', disk=disk, extension=extension)
         assert "ERROR" not in screen, screen
-        after, screen = run('LOAD"DEMO",8\nRUN\n', disk=disk)
+        after, screen = run('LOAD"DEMO",8\nRUN\n', disk=disk, extension=extension)
         end = int.from_bytes(before[45:47], "little")
         assert before[0x801:end] == after[0x801:end], screen
         assert after[0xc000:0xc006] == bytes.fromhex("a9028d20d060"), screen
         assert "BACK TO BASIC" in screen, screen
         if export:
+            native, screen = run('LOAD"DEMO",8\nRUN\n', disk=disk, extension="native")
+            assert native[0x801:end] == before[0x801:end], screen
+            assert native[0xd020] & 15 == 2 and "BACK TO BASIC" in screen, screen
             shutil.copyfile(disk, "build/demo.d64")
-            print("Created build/demo.d64")
+            print("Created build/demo.d64 and verified it on both cartridge and native ROMs")
     print("SAVE and LOAD across cold boots preserve the inline program")
 
 
-def check_errors(rom="basic.bin"):
+def check_errors(rom="basic.bin", extension="cart"):
+    ram, screen = run('10 !ORG 49152\n20 !JMP 65535\n30 !JSR $FFFF\n'
+                      '40 !LDA %1111111111111111\n50 !LDA #255\n60 !LDA 256\n70 !END\nRUN\n',
+                      rom=rom, extension=extension)
+    assert ram[0xc000:0xc00e] == bytes.fromhex("4cffff 20ffff adffff a9ff ad0001"), screen
     for body, error in [
         ("20 ! STA #1", "SYNTAX ERROR IN 20"),
         ("20 ! JMP MISSING", "SYNTAX ERROR IN 20"),
         ("20 ! HERE:\n30 ! HERE:", "SYNTAX ERROR IN 30"),
         ("20 ! LDA #256", "ILLEGAL QUANTITY ERROR IN 20"),
         ("20 ! BNE $C082", "ILLEGAL QUANTITY ERROR IN 20"),
+        ("20 ! BNE $BF81", "ILLEGAL QUANTITY ERROR IN 20"),
         ("20 ! JMP 65536", "ILLEGAL QUANTITY ERROR IN 20"),
+        ("20 ! JMP 65540", "ILLEGAL QUANTITY ERROR IN 20"),
+        ("20 ! JMP 66560", "ILLEGAL QUANTITY ERROR IN 20"),
+        ("20 ! JMP $10000", "ILLEGAL QUANTITY ERROR IN 20"),
+        ("20 ! JMP %10000000000000000", "ILLEGAL QUANTITY ERROR IN 20"),
+        ("20 ! JMP %2", "SYNTAX ERROR IN 20"),
         ("20 ! RTS $10", "SYNTAX ERROR IN 20"),
         ("20 ! STA", "SYNTAX ERROR IN 20"),
         ("20 ! BNE #1", "SYNTAX ERROR IN 20"),
         ("20 ! LDB $2000", "SYNTAX ERROR IN 20"),
     ]:
-        _, screen = run(f"10 !ORG $C000\n{body}\n40 !END\nRUN\n", rom=rom)
+        _, screen = run(f"10 !ORG $C000\n{body}\n40 !END\nRUN\n", rom=rom, extension=extension)
         assert error in " ".join(screen.split()), (body, screen)
-    _, screen = run("10 !ORG $CFFF\n20 ! LDA #1\n30 !END\nRUN\n", rom=rom)
+    _, screen = run("10 !ORG $CFFF\n20 ! LDA #1\n30 !END\nRUN\n", rom=rom, extension=extension)
     assert "ILLEGAL QUANTITY ERROR IN 20" in " ".join(screen.split()), screen
     print(f"{rom}: invalid operands, labels, ranges and output bounds rejected")
 
 
+def check_example(example, rom="basic.bin", extension="cart"):
+    ram, screen = run(example + "run\n", rom=rom, extension=extension)
+    assert ram[0xc000:0xc006] == bytes.fromhex("a9 02 8d 20 d0 60"), screen
+    assert ram[0xd020] & 15 == 2 and screen.count("BACK TO BASIC") == 2, screen
+    print(f"{extension}/{rom}: inline assembly, SYS and return to BASIC OK")
+
+
 if __name__ == "__main__":
+    example = Path("examples/border.bas").read_text()
+    if "--native" in sys.argv:
+        if "--interactive" in sys.argv:
+            run(example + "list\n", interactive=True, extension="native")
+        else:
+            check_cold_boot("native")
+            check_example(example, extension="native")
+            check_labels("native")
+            check_native_control_flow()
+            check_native_extension()
+            check_memory("native")
+            check_disk(extension="native")
+            check_errors(extension="native")
+            check_basic(("native",))
+            check_opcodes("native")
+        sys.exit(0)
     cartridge = Path("build/inline.crt")
     image = cartridge.read_bytes()
     assert image[0x16:0x1b] == bytes.fromhex("0020 0100 01"), "Expected EasyFlash subtype 1"
-    example = Path("examples/border.bas").read_text()
     if "--interactive" in sys.argv:
         run(example + "list\n", interactive=True)
     elif "--demo" in sys.argv:
@@ -256,10 +397,7 @@ if __name__ == "__main__":
     else:
         check_cold_boot()
         for rom in ("basic.bin", "compact.bin"):
-            ram, screen = run(example + "run\n", rom=rom)
-            assert ram[0xc000:0xc006] == bytes.fromhex("a9 02 8d 20 d0 60")
-            assert ram[0xd020] & 15 == 2 and screen.count("BACK TO BASIC") == 2, screen
-            print(f"{rom}: inline assembly, SYS and return to BASIC OK")
+            check_example(example, rom)
             check_errors(rom)
         check_basic()
         check_labels()

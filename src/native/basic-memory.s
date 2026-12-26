@@ -1,0 +1,214 @@
+; A = displacement (one line or one variable), X = address of the
+; end pointer. Move [LOWTR, end) backwards in 256-byte chunks.
+;@ bltu getstk
+bltu sta highds
+    lda 0,x
+    sta hightr
+    clc
+    adc highds
+    sta highds
+    ldy 1,x
+    sty hightr+1
+    bcc :+
+    iny
+:   sty highds+1
+    jsr setend
+    ; Stock BLTUC ($A3BF) also serves machine code that sets up the
+    ; three pointers itself, e.g. copying character ROM into RAM.
+bltuc lda hightr
+    sec
+    sbc lowtr
+    tay                         ; partial chunk at the top
+    beq prevpage
+    bcs :+
+    dec hightr+1
+:   eor #$ff
+    sec
+    adc highds
+    sta highds
+    bcs :+
+    dec highds+1
+:   lda lowtr
+    sta hightr
+backcopy jsr copydown
+prevpage dec highds+1
+    ldx hightr+1
+    dec hightr+1
+    cpx lowtr+1
+    bne backcopy
+    lda highds
+    ldy highds+1
+    iny
+    rts
+; Y = byte count, zero means 256. Copy byte zero separately so DEY
+; can control the loop directly, saving two cycles per byte.
+copybyte lda (hightr),y
+    sta (highds),y
+copydown dey
+    bne copybyte
+    lda (hightr),y
+    sta (highds),y
+    rts
+setend jsr reason
+    sta strend
+    sty strend+1
+    rts
+;@ grease zerita
+grease jsr setend
+    lda #0
+    inc curtol+1
+    ldy curtol
+    beq deccur
+
+;@ nodel stolop
+nodel jsr runc
+    jsr lnkprg
+    lda buf
+    beq main
+    lda count
+    ldx #vartab
+    jsr bltu
+    ldx #1
+:   lda linnum,x
+    sta buf-2,x
+    lda strend,x
+    sta vartab,x
+    dex
+    bpl :-
+    ldy count
+    dey
+
+;@ varok finptr
+varok lda #7
+    ldx #strend
+    jsr bltu
+    sta arytab
+    sty arytab+1
+    ldy #6
+    lda #0
+:   sta (lowtr),y
+    dey
+    cpy #1
+    bne :-
+    lda varnam+1
+    sta (lowtr),y
+    dey
+    lda varnam
+    sta (lowtr),y
+
+; Name bits select five bytes for a real, three for a string and
+; two for an integer. Reuse this calculation for each array reference.
+;@ notfdd loppta
+itemsize ldx #5
+    lda varnam
+    bpl :+
+    dex
+:   lda varnam+1
+    bpl :+
+    dex
+    dex
+:   rts
+notfdd jsr fmaptr
+    jsr reason
+    jsr itemsize
+    stx curtol
+    ldy #1
+    sta (lowtr),y
+    dey
+    sty curtol+1
+    lda varnam
+    sta (lowtr),y
+    ldy #4
+    lda count
+    sta (lowtr),y
+
+; Delete a line by copying everything from the next link to VARTAB.
+; Leave LOWTR pointing at the hole in case this is a replacement.
+;@ main1 nodel
+main1 jsr linget
+    jsr crunch
+    sty count
+    jsr fndlin
+    bcc nodel
+    ; FNDLIN returns Y=1 on an exact match.
+:   lda (lowtr),y
+    sta index1,y
+    lda lowtr,y
+    sta index2,y
+    dey
+    bpl :-
+    iny
+mloop lda (index1),y
+    sta (index2),y
+    inc index2
+    bne :+
+    inc index2+1
+:   lda #1
+    jsr stepdesc
+    cmp vartab
+    bne mloop
+    cpx vartab+1
+    bne mloop
+    lda index2
+    sta vartab
+    lda index2+1
+    sta vartab+1
+
+;@ cleart fload
+cleart ldx #1
+:   lda memsiz,x
+    sta fretop,x
+    lda vartab,x
+    sta arytab,x
+    sta strend,x
+    dex
+    bpl :-
+
+; RUN starts before TXTTAB. RESTORE resets DATPTR to the same address.
+;@ stxtpt list
+stxtpt jsr restor
+    sta txtptr
+    sty txtptr+1
+    rts
+
+;@ copyc printn
+copyc sta dscpnt
+    sty dscpnt+1
+    jsr fretms
+    ldy #2
+:   lda (dscpnt),y
+    sta (forpnt),y
+    dey
+    bpl :-
+    rts
+
+; Exchange the statement and input cursors on entry and exit. During
+; conversion only TXTPTR is live, including for READ and GET#.
+;@ trmok datlop
+trmok jsr swapinput
+    beq varend
+    jsr chkcom
+    jmp inloop
+;@ read read
+swapinput ldx #1
+:   lda txtptr,x
+    ldy inpptr,x
+    sta inpptr,x
+    sty txtptr,x
+    dex
+    bpl :-
+    jmp chrgot
+
+;@ cont contrt
+cont bne contrt
+    ldx #errcn
+    ldy oldtxt+1
+    bne :+
+    jmp error
+:   ldx #1
+:   lda oldtxt,x
+    sta txtptr,x
+    lda oldlin,x
+    sta curlin,x
+    dex
+    bpl :-

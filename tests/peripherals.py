@@ -1,0 +1,127 @@
+"""Use VICE's emulated peripherals with the paired ROMs."""
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import pty
+import select
+import subprocess
+import tty
+
+from vice import run, symbol, workspace
+
+
+def tape_prompts():
+    # Stop while the KERNAL is waiting for the physical PLAY switch.
+    for command, message in [('LOAD', 'PRESS PLAY ON TAPE'),
+                             ('SAVE"TEST"', 'PRESS RECORD & PLAY ON TAPE')]:
+        screens = []
+        for rom in (False, "native"):
+            _, screen = run(command + "\n", extension=rom, extra_args=["+trapdevice1"],
+                            stop_at=symbol(rom or "", "cs40"))
+            assert message in " ".join(screen.split()), screen
+            screens.append(screen)
+        assert screens[0] == screens[1], screens
+    print("Datasette: PLAY and RECORD prompts match stock ROMs")
+
+
+def tape_round_trip():
+    # A TAP v1 with some short pulses. VICE rejects a zero-length recording.
+    tape = workspace / "drive.tap"
+    initial = b"C64-TAPE-RAW" + bytes([1, 0, 0, 0]) + (2048).to_bytes(4, "little") + b"\x30" * 2048
+    for writer, reader in (("native", False), (False, "native")):
+        tape.write_bytes(initial)
+        program = '10 PRINT "TAPE";6*7\nSAVE"DEMO",1\n'
+        before, screen = run(program, extension=writer, tape=tape, record=True)
+        assert "ERROR" not in screen and tape.stat().st_size > len(initial), screen
+        after, screen = run('LOAD"DEMO",1\nRUN\n', extension=reader, tape=tape)
+        end = int.from_bytes(before[45:47], "little")
+        assert before[0x801:end] == after[0x801:end] and "TAPE 42" in screen, screen
+    # The last TAP was written by stock ROMs. Bare LOAD must accept
+    # the first header even though no filename was supplied.
+    after, screen = run('LOAD\nRUN\n', extension="native", tape=tape)
+    assert before[0x801:end] == after[0x801:end] and "TAPE 42" in screen, screen
+    assert "SEARCHING FOUND DEMO LOADING" in " ".join(screen.split()), screen
+    print("Datasette: stock and native ROMs read each other's TAP recordings")
+    tape.write_bytes(initial)
+    _, screen = run('10 OPEN 3,1,1,"DATA":PRINT#3,"ALPHA":CLOSE3\nRUN\n',
+                    extension="native", tape=tape, record=True)
+    assert "ERROR" not in screen, screen
+    _, screen = run('10 OPEN 3,1,0,"DATA":INPUT#3,A$:PRINT "GOT:";A$:CLOSE3\nRUN\n',
+                    extension="native", tape=tape)
+    assert "GOT:ALPHA" in screen, screen
+    print("Datasette: sequential file through PRINT# and INPUT# OK")
+
+
+def serial_disk():
+    disk = workspace / "drive.d64"
+    subprocess.run(["c1541", "-format", "test,01", "d64", disk],
+                   check=True, stdout=subprocess.DEVNULL)
+    args = dict(disk=disk, extra_args=["+trapdevice8", "-drive8truedrive"], extension="native")
+    _, screen = run('10 OPEN 1,8,15,"I0"\n'
+                    '20 INPUT#1,A,B$,C,D:PRINT A,B$,C,D:CLOSE1\nRUN\n', **args)
+    assert "RUN 0 OK 0 0 READY." in " ".join(screen.split()), screen
+    _, screen = run('10 OPEN 3,8,3,"DATA,S,W":PRINT#3,"ALPHA";:CLOSE3\n'
+                    '20 OPEN 4,8,4,"DATA,S,R":INPUT#4,A$:PRINT A$,ST:CLOSE4\nRUN\n', **args)
+    assert "ALPHA 64" in " ".join(screen.split()) and "ERROR" not in screen, screen
+    _, screen = run('10 PRINT "TEST"\nSAVE"TEST",8\nVERIFY"TEST",8\n'
+                    '10 PRINT "OOPS"\nVERIFY"TEST",8\n', **args)
+    assert "VERIFYING OK" in " ".join(screen.split()), screen
+    assert "?VERIFY ERROR" in " ".join(screen.split()), screen
+    _, screen = run('LOAD"NOSUCH",8\n', **args)
+    assert "FILE NOT FOUND ERROR" in " ".join(screen.split()), screen
+    print("IEC: sequential file, status, VERIFY and missing file OK")
+
+
+def rs232():
+    # KERNAL 901227-03 leaves RINONE ($a9) unset on the first OPEN.
+    # Arm the start-bit check explicitly, just as on the stock ROM.
+    program = ('10 OPEN 2,2,0,CHR$(6)+CHR$(0)\n'
+               '15 POKE169,1:GET#2,A$:PRINT#2,"ABC";\n'
+               '20 FOR I=1 TO 300:GET#2,A$:B$=B$+A$:IF LEN(B$)<5 THEN NEXT\n'
+               '30 PRINT "CHAR:";B$:CLOSE2:PRINT ST,PEEK(56)\nRUN\n')
+
+    def reply(port):
+        received = b""
+        while len(received) < 3:
+            if not select.select([port], [], [], 30)[0]:
+                raise TimeoutError(f"RS-232 received {received!r}")
+            received += os.read(port, 32)
+        assert received == b"ABC", received
+        os.write(port, b"HELLO")
+
+    for extension in (False, "native"):
+        host, device = pty.openpty()
+        try:
+            tty.setraw(device)
+            with ThreadPoolExecutor(max_workers=1) as peer:
+                exchange = peer.submit(reply, host)
+                ram, screen = run(program, extension=extension, extra_args=[
+                    "-userportdevice", "2", "+rsuserup9600", "-rsuserbaud", "300",
+                    "-rsdev1baud", "300", "-rsuserdev", "0", "-rsdev1", os.ttyname(device)])
+                exchange.result()
+            assert "CHAR:HELLO 0 160" in " ".join(screen.split()), screen
+            assert ram[0x37:0x39] == b"\x00\xa0"
+        finally:
+            os.close(host)
+            os.close(device)
+    print("RS-232: 300 baud in both directions and buffer release OK")
+
+
+def reu():
+    # Copy the assembled six bytes from $c000 through the REU to $c100.
+    program = Path("examples/border.bas").read_text() + """80 FOR I=0 TO 1
+90 POKE57090,0:POKE57091,192+I:POKE57092,0:POKE57093,0:POKE57094,0
+100 POKE57095,6:POKE57096,0:POKE57089,144+I:NEXT
+RUN
+"""
+    ram, screen = run(program, extension="native", extra_args=["-reu", "-reusize", "512"])
+    assert ram[0xc000:0xc006] == ram[0xc100:0xc106] == bytes.fromhex("a9028d20d060"), screen
+    print("REU: assembled code transferred in both directions")
+
+
+if __name__ == "__main__":
+    serial_disk()
+    tape_prompts()
+    tape_round_trip()
+    rs232()
+    reu()

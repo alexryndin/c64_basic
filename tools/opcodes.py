@@ -70,5 +70,6 @@ if __name__ == "__main__":
                         ("letter1", [p >> 8 for p in packed]),
                         ("bases", bases), ("offsets", offsets),
                         ("patterns", table)]:
+        print(f'.ifdef NATIVE\n    .segment "OP_{label}"\n.endif')
         print(label + ": .byte " + ",".join(map(str, data)))
     print("row_index = offsets - first_general")

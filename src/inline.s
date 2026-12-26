@@ -1,14 +1,21 @@
-; Two backends: RAM or an EasyFlash cartridge using $df20-$dfff.
-.include "rom.inc"
+; Standalone ROMs, RAM prototype or an EasyFlash cartridge using $df20-$dfff.
+.ifndef NATIVE
+    .include "rom.inc"
+.endif
 .macpack longbranch
-pc      = $22                   ; BASIC's temporary index pointers
+.ifdef NATIVE
+pc      = $4e
+slot    = index
+value   = linnum
+.else
+pc      = $22
+slot    = $4e
 value   = $24
+.endif
 nameptr = $26
 ; Temporary BASIC expression registers, only live inside !ORG ... !END.
-slot    = $4e
 limit   = $50
 pass    = $58
-start   = $59
 op      = $5d
 mode    = $5e
 base    = $5f
@@ -17,7 +24,7 @@ len     = $61
 
 .ifdef CART
     .include "cartridge.inc"
-.else
+.elseif .not .defined(NATIVE)
 chrget = rom_chrget
 chrgot = rom_chrgot
 snerr  = rom_snerr
@@ -40,6 +47,7 @@ newstt = rom_newstt
     .endif
 .endmacro
 
+.ifndef NATIVE
 install:
 .ifdef CART
     ; A warm start (RUN/STOP + RESTORE) also goes through IERROR.
@@ -88,37 +96,45 @@ dispatch:
     jmp assemble
     .segment "CODE"
 .endif
+.endif
 assemble:
-    lda curlin+1
-    cmp #$ff
+.ifdef NATIVE
+    jsr errdir
+.else
+    ldx curlin+1
+    inx
     beq bad_line
+.endif
     jsr chrget
     ldx #0
-    jsr keyword
-    lda #0
-    sta pass
-    ldx #1
+    stx pass
+    inx
 @save:
     lda strend,x
     sta limit,x
     lda txtptr,x
-    sta start,x
+    pha                         ; restore the source pointer for pass two
     dex
     bpl @save
 again:
+    ldx #0
+    jsr keyword
     jsr number
     lda value
     sta pc
     lda value+1
     sta pc+1
-    jmp next
-bad_line:
-    jmp snerr
 next:
     jsr finish
     ldy #2                      ; next BASIC line link, then line number
     read_byte txtptr
     beq bad_line
+.ifdef NATIVE
+    jsr lineheader
+    jsr chrget
+    lda #'!'
+    jsr synchr
+.else
     iny
     read_byte txtptr
     sta curlin
@@ -129,37 +145,27 @@ next:
     cmp #'!'
     bne bad_line
     jsr chrget
-    cmp #0
+.endif
+    tax
     beq next
     cmp #';'
     beq next
     jsr identifier
     cmp #':'
     bne instruction
-    lda pass
+    ldx pass
     bne :+
     jsr define
 :   jsr advance
-    jmp next
+    ; CHRGET leaves carry set on all legal line terminators. For an
+    ; unexpected digit after a colon, fall through to the syntax error.
+    bcs next
 
+bad_line:
+    jmp snerr
 instruction:
     cpy #3
     bne bad_line
-    ; Shift the low five bits of each letter into a 15-bit key.
-    ldy #0
-    sty value+1
-@pack:
-    read_byte txtptr
-    ldx #5
-@bit:
-    lsr
-    ror value+1
-    ror value
-    dex
-    bne @bit
-    iny
-    cpy #3
-    bne @pack
     dey
     ldx #mnemonics-1
 @find:
@@ -176,62 +182,54 @@ instruction:
     jsr keyword
     jsr finish
     lda pass
+.ifdef NATIVE
+    beq :+
+    rts
+:
+.else
     jne newstt
+.endif
     inc pass
-    ldx #1
-@reset:
-    lda start,x
-    sta txtptr,x
-    dex
-    bpl @reset
+    pla
+    sta txtptr
+    pla
+    sta txtptr+1
     jmp again
 
 found:
     stx op
     jsr advance
     jsr operand
+    txa
     ldx op
     cpx #first_general
     bcs @lookup
     cpx #first_branch
     bcs @branch
-    lda mode
-    bne @invalid
+    tay
     beq @valid
 @invalid:
     jmp snerr
 @branch:
-    lda mode
     cmp #3
     beq :+
     cmp #8
     bne @invalid
-:   lda #1
-    sta mode
-    lda pass
-    beq @single
-    sec
+:   lda bases,x
+    jsr emit
+    ; EMIT leaves carry clear. Subtract the remaining byte via borrow.
     lda value
     sbc pc
-    tax
+    sta value
+    ldx pass
+    beq @byte
     lda value+1
     sbc pc+1
-    tay
-    txa
-    sec
-    sbc #2
-    sta value
-    tya
-    sbc #0
     ldx value
-    bpl :+
-    eor #$ff
-:   cmp #0
+    cpx #128
+    adc #0
     bne bad_range
-@single:
-    ldx op
-    lda #0
-    beq @valid
+    beq @byte
 @lookup:
     ldy row_index,x
 @scan:
@@ -257,27 +255,25 @@ found:
     lsr
     lsr
 @valid:
-    clc
+    ; Carry is clear from CPX #first_branch (implied) or the shifts.
     adc bases,x
     jsr emit
-    lda mode
+    ldx mode
     beq @done
-    cmp #8
-    bcs @word
-    cmp #1
-    beq @byte
+    cpx #8
+    bcc :+
+    lda value
+    jsr emit
+    lda value+1
+    bcc @last                   ; emit succeeded with PC below $d000
+:
     lda value+1
     bne bad_range
 @byte:
     lda value
+@last:
     jsr emit
 @done:
-    jmp next
-@word:
-    lda value
-    jsr emit
-    lda value+1
-    jsr emit
     jmp next
 
 bad_range:
@@ -301,7 +297,7 @@ emit:
 ; absolute, absolute,X, absolute,Y, (absolute).
 operand:
     ldx #0
-    cmp #0
+    tay
     beq setmode
     cmp #';'
     beq setmode
@@ -315,56 +311,67 @@ operand:
     beq indirect
     jsr address
     ldx #3
-    lda value+1
+    ldy value+1
     beq :+
     ldx #8
-:   stx mode
+:
+.ifdef NATIVE
+    jsr iscomma
+.else
     jsr chrgot
     cmp #','
-    bne @done
+.endif
+    bne setmode
     jsr chrget
-    inc mode
+    inx
     cmp #'X'
-    beq @index
+    beq indexmode
     cmp #'Y'
     bne bad_operand
-    inc mode
-@index:
-    jmp chrget
-@done:
+    inx
+indexmode:
+    jsr chrget
+setmode:
+    stx mode
     rts
 bad_operand:
     jmp snerr
 indirect:
     jsr chrget
     jsr address
+.ifdef NATIVE
+    jsr iscomma
+.else
     jsr chrgot
     cmp #','
+.endif
     bne :+
     ldx #6
     jsr keyword
     ldx #6
     bne setmode
-:   cmp #')'
+:
+.ifdef NATIVE
+    jsr chkcls
+.else
+    cmp #')'
     bne bad_operand
     jsr chrget
+.endif
     ldx #11
     cmp #','
     bne setmode
     jsr chrget
     cmp #'Y'
     bne bad_operand
-    jsr chrget
     ldx #7
-setmode:
-    stx mode
-    rts
+    bne indexmode
 
 address:
     cmp #'A'
     bcc number
     jsr identifier
-    lda pass
+    ldx pass
     beq @placeholder
     jsr lookup
     bcc bad_operand
@@ -383,7 +390,7 @@ address:
     jmp advance
 
 number:
-    jsr chrgot
+    ; CHRGET already left the first character in A.
     ldx #10
     cmp #'$'
     bne :+
@@ -396,13 +403,11 @@ number:
     jsr chrget
 @init:
     stx base
-    ldx #0
-    stx value
-    stx value+1
-    stx len
+    ldy #0
+    sty value
+    sty value+1
+    sty len
 @digit:
-    cmp #'0'
-    bcc @end
     cmp #':'
     bcc @convert
     cmp #'A'
@@ -413,11 +418,15 @@ number:
 @convert:
     sec
     sbc #'0'
+    bcc @end
     cmp base
     bcs bad_name
-    sta digit
     inc len
+.ifdef NATIVE
+    jsr accum16                 ; preserves X (radix) across digits
+.else
     ldx base
+    sta digit
     lda value
     sta nameptr
     lda value+1
@@ -438,27 +447,43 @@ number:
     bne @multiply
     sta value
     jsr chrget
-    jmp @digit
+.endif
+    bne @digit                  ; CHRGET: zero and ':' both end the number
 @end:
     lda len
-    beq bad_name
-    rts
+    bne valid_name
 bad_name:
     jmp snerr
 identifier:
     ldy #0
+    sty value+1
 @scan:
     read_byte txtptr
+.ifdef NATIVE
+    jsr isletc
+    bcc @other
+.else
     cmp #'A'
     bcc @other
     cmp #'Z'+1
     bcs @other
+.endif
+    ; Pack the low five bits while counting letters. Only a three-letter
+    ; mnemonic uses the key; labels are compared in full at their source.
+    ldx #5
+@bit:
+    lsr
+    ror value+1
+    ror value
+    dex
+    bne @bit
     iny
     bne @scan
 @other:
-    cpy #1
-    bcc bad_name
+    cpy #0
     sty len
+    beq bad_name
+valid_name:
     rts
 
 define:
@@ -472,7 +497,9 @@ define:
     lda fretop+1
     sbc slot+1
     jcc omerr
+.ifndef NATIVE
     ldy #0
+.endif
     lda txtptr
     sta (limit),y
     iny
@@ -486,12 +513,20 @@ define:
     sta (limit),y
     lda slot
     sta limit
+.ifdef NATIVE
+    stx limit+1                 ; BUMP_SLOT returned the high byte in X
+.else
     lda slot+1
     sta limit+1
+.endif
     ldy len
     rts
 
 bump_slot:
+.ifdef NATIVE
+    lda #4
+    jmp stepdesc
+.else
     clc
     lda slot
     adc #4
@@ -499,8 +534,18 @@ bump_slot:
     bcc :+
     inc slot+1
 :   rts
+.endif
 
 lookup:
+.ifdef NATIVE
+    lda strend
+    ldx strend+1
+    jsr setdesc
+@slot:
+    cpx limit+1
+    bne @test
+    cmp limit
+.else
     lda strend
     sta slot
     lda strend+1
@@ -511,9 +556,12 @@ lookup:
     bne @test
     lda slot+1
     cmp limit+1
+.endif
     beq @missing
 @test:
+.ifndef NATIVE
     ldy #0
+.endif
     read_byte slot
     sta nameptr
     iny
@@ -525,44 +573,68 @@ lookup:
     bne @skip
 @compare:
     dey
+.ifdef CART
     read_byte txtptr
     sta digit
     read_byte nameptr
     cmp digit
+.else
+    lda (txtptr),y
+    cmp (nameptr),y
+.endif
     bne @skip
     tya
     bne @compare
-    sec
     rts
 @skip:
     jsr bump_slot
+.ifdef NATIVE
+    beq @slot                   ; stepdesc returns A/X = slot, Y = 0
+.else
     jmp @slot
+.endif
 @missing:
     clc
     rts
 
+.ifdef NATIVE
+    .segment "ASMTAIL"
+.endif
+bad_tail:
+    jmp snerr
 finish:
     jsr chrgot
-    cmp #0
+    tax
     beq @done
     cmp #';'
-    jne snerr
+    bne bad_tail
+.ifdef NATIVE
+    jmp rem
+.else
 @comment:
     jsr chrget
     cmp #0
     bne @comment
+.endif
 @done:
     rts
 
 ; X indexes a three-byte literal. The input may be underneath ROML.
+.ifdef NATIVE
+    .pushseg
+    .segment "KEYS"
+.endif
 keys:
     .byte "ORGEND,X)"
+.ifdef NATIVE
+    .popseg
+.endif
 keyword:
     ldy #0
 @compare:
     read_byte txtptr
     cmp keys,x
-    jne snerr
+    bne bad_tail
     inx
     iny
     cpy #3
@@ -570,6 +642,10 @@ keyword:
     dey
 ; Move Y bytes, then one more (past the line header / colon).
 advance:
+.ifdef NATIVE
+    jsr addon
+    jmp chrget
+.else
     tya
     clc
     adc txtptr
@@ -578,7 +654,8 @@ advance:
     inc txtptr+1
 :   jmp chrget
 
+.endif
 .include "opcodes.inc"
-.ifndef CART
+.if .not (.defined(CART) .or .defined(NATIVE))
 .assert *-install <= $500, error, "prototype exceeds RAM reservation"
 .endif

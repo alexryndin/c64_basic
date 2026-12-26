@@ -1,0 +1,317 @@
+"""Sid Meier's Pirates! (MicroProse, 1988) on both ROM pairs.
+
+The original two-disk release is a 32 KB BASIC program with machine-code
+support routines; its text-window interpreter runs inside the BASIC
+interpreter. This plays the game from the title through the copy-protection
+question into the first town, reacting to whatever menu is on the screen,
+and checks that the native ROM pair reaches the identical state at every
+input wait.
+
+Record the CIA timers read by RND(0), the SID's third oscillator and the
+jiffy clock read by PEEK(162) on stock and replay them on the native machine.
+
+The disk images are not distributed with this repository. Put PIRATES1.D64
+and PIRATES2.D64 of the original MicroProse release into
+.deps/games/pirates-esi/ to run the test (make test-pirates); without them
+it is skipped.
+"""
+from hashlib import sha256
+from pathlib import Path
+import difflib
+import re
+import sys
+
+from games import PAL_HZ
+from monitor import Machine
+from vice import symbol
+
+
+DISKS = {
+    "PIRATES1.D64": "3d02ada4d87c7b4ed9d65b442b8efb9469f74c7412ee3c2255dfb30aa0e7aa4b",
+    "PIRATES2.D64": "a06601fcffa4d137258496b84e20d3d7b09b10cee9721fce353a2c562e9c1007",
+}
+FOLDER = Path(".deps/games/pirates-esi")
+OUT = Path("build/pirates")
+FIRE, DOWN = 0xEF, 0xFD                  # joystick values after "ORA $DC00"
+# The game waits for the player in these BASIC lines.
+WAITS = (8090, 1905, 2991, 1420)
+# Instructions that follow each "LDA $D41B" in the game's machine code.
+OSC3 = (0x9758, 0x97EF, 0xA6C1)
+JOYSTICK, ENABLED = 0x9710, 0x960F      # the game's joystick read; non-zero while it reads
+CURSOR = 0x9610                          # cursor sprite position, zero once a choice was taken
+NEWSTT = 0xA7AE                         # start of a BASIC statement, the same on both ROM pairs
+TITLE, TOWN = "START A NEW CAREER", "IS BUSTLING"
+
+# Arrival times in 1660 as the game accepts them: (month index, 1 = early in
+# the month, 2 = late). The game asks about one of these eighteen at random.
+# Every entry was verified by playing: answers were tried until the story
+# continued without "THE SMUGGLERS SNEER AT YOUR IGNORANCE". For five places
+# the game differs from the manual's table (Panama, Campeche, Vera Cruz,
+# Havana, Florida Channel); the DATES program on side 1 of the original
+# release agrees with the game.
+DATES = {
+    "SILVER TRAIN": dict(CUMANA=(3, 1), GIBRALTAR=(4, 1), MARACAIBO=(4, 2), RIO=(5, 1),
+                         SANTA=(6, 1), CARTAGENA=(6, 2), PANAMA=(7, 2), PUERTO=(9, 1)),
+    "TREASURE FLEET": dict(CAMPECHE=(1, 1), VERA=(1, 2), HAVANA=(2, 2), FLORIDA=(3, 2),
+                           CARACAS=(9, 1), MARACAIBO=(9, 2), RIO=(10, 1), SANTA=(10, 2),
+                           PUERTO=(11, 1), CARTAGENA=(12, 1)),
+}
+
+# RAM that legitimately differs between the ROM pairs. In the zero page only
+# the memory pointers $2B-$3A (program, variables, arrays, strings) matter:
+# the rest is interpreter scratch, conversion vectors into the ROM, the clock,
+# port registers and the game's own bytes. Everything else must be identical.
+IGNORE = [
+    (0x0000, 0x002A, "zero page scratch; the conversion vectors are checked below"),
+    (0x003B, 0x00FF, "zero page scratch, the jiffy clock and the game's own bytes"),
+    (0x0100, 0x01FF, "6502 stack"),
+    (0x0300, 0x0333, "KERNAL and BASIC vectors into the ROM"),
+    (0x07E8, 0x07FF, "unused bytes and sprite pointers of the intro's screen at $0400"),
+    (0x3EE0, 0x3EE6, "RR: a copy of the VIC sprite-enable register taken before a disk "
+                     "access; the value depends on the animation phase when it is read"),
+    (0x9612, 0x9612, "sound effect counter of the game"),
+    (0x9616, 0x9616, "frame counter of the game's interrupt handler"),
+    (0x9832, 0x9839, "sound workspace of the game"),
+]
+
+def screen(ram):
+    """Rows of the game's text window at $CC00; lower-case character set."""
+    rows = []
+    for r in range(25):
+        row = ""
+        for code in ram[0xCC00 + 40 * r:0xCC00 + 40 * (r + 1)]:
+            code &= 127
+            row += chr(64 + code) if 0 < code < 27 else chr(code + 32) if 65 <= code <= 90 \
+                else chr(code) if code >= 32 else " "
+        rows.append(row.rstrip())
+    return rows
+
+
+def window(ram):
+    """Everything visible in the text window, on one line."""
+    return " ".join(" ".join(screen(ram)).split())
+
+
+class Session:
+    """One playthrough that answers whatever the game asks."""
+
+    def __init__(self, rom, samples=None, force=None, tag="", strict=True):
+        self.rom = rom
+        self.name = (rom or "stock") + tag    # file names for dumps and screenshots
+        self.force = force                    # (month, half): answer to give instead of the table
+        self.m = Machine(rom, disk=FOLDER / "PIRATES1.D64", keybuf='load"*",8,1\\n',
+                         log=OUT / f"monitor-{self.name}.log", strict=strict, limit=900)
+        self.m.sources = {f"{address:04x}": address for address in OSC3}
+        if samples is not None:
+            self.m.replay = {key: iter(values) for key, values in samples.items()}
+        self.named = False
+        self.duel = False
+        self.answer = None      # (month, half) for the current question
+        self.moved = False
+        self.question = None
+        self.stops = []         # (line, text, ram)
+        self.reached_town = False
+
+    def stop(self, step):
+        m = self.m
+        m.at_line(*WAITS, address=NEWSTT)
+        ram = m.dump(OUT / f"{self.name}-{step}.bin")
+        m.screenshot(str(OUT / f"{self.name}-{step}"))
+        line = int.from_bytes(ram[57:59], "little")
+        text = window(ram)
+        self.stops.append((line, text, ram))
+        return line, text
+
+    def react(self, line, text):
+        m = self.m
+        if line == 1905:
+            # Family name. Line 1900 flushes the keyboard queue: one key at a time.
+            if not self.named:
+                self.named = True
+                m.type(b"HAWKINS\r")
+            else:
+                m.keys(b"\r")
+            m.wait_frames(30)
+            return
+        # Window borders are single lower-case letters between the words.
+        plain = re.sub(r"\s[b-g]\s", " ", re.sub(r"(?<![a-z])[a-g](?=[A-Z])", "", text))
+        # e.g. "THE TREASURE FLEET ARRIVES AT RIO DE HACHA IN 1660; MR. HAWKINS?"
+        question = re.search(r"(SILVER TRAIN|TREASURE FLEET) ARRIVES AT ([A-Z]+(?: [A-Z]+)*) IN (\d{4})", plain)
+        if "TO BE MORE PRECISE" in text:
+            if self.answer and not self.moved:
+                self.moved = True
+                if self.answer[1] == 2:
+                    self.hold(DOWN, 8)
+                    m.wait_frames(20)
+        elif "YOUR NOTES AND REPLY" in text and question:
+            # The copy protection: pick the month from the manual's table.
+            self.answer, self.moved = self.force or DATES[question[1]][question[2].split()[0]], False
+            self.question = " ".join(question.groups())
+            for _ in range(self.answer[0] - 1):
+                self.hold(DOWN, 8)
+                m.wait_frames(20)
+        elif "CONTINUE UNPROMISING CAREER" in text and not self.duel:
+            # Losing the duel for command of the ship offers to start over or
+            # to play on with a poor reputation. Take the latter.
+            self.duel = True
+            self.hold(DOWN, 8)
+            m.wait_frames(20)
+        else:
+            self.answer = None
+        if "GAME DISK SIDE 2" in text:
+            m.attach(FOLDER / "PIRATES2.D64")
+        if "GAME DISK SIDE 1" in text:
+            m.attach(FOLDER / "PIRATES1.D64")
+        self.fire()
+
+    def fire(self):
+        """Hold the trigger on every frame until the menu takes it.
+
+        The game's interrupt handler stores the trigger state for one frame
+        only and its BASIC loop looks at it now and then, so a short pulse
+        is easily missed. The menu accepts the trigger by hiding the cursor;
+        the trigger is released the same frame, before the next window reads it."""
+        m = self.m
+        self.settle()
+        m.wait_frames(20)
+        before = self.signature()[1]
+        for _ in range(600):
+            if (m.memory(ENABLED, ENABLED) == b"\0"          # the next scene is loading
+                    or m.memory(CURSOR, CURSOR) == b"\0"      # the cursor is hidden
+                    or self.signature()[1] != before):         # a new window is drawn
+                return
+            m.until(JOYSTICK, idle=True)
+            m.set_register("a", FIRE)
+        raise RuntimeError("fire had no effect")
+
+    def hold(self, value, frames):
+        for _ in range(frames):
+            self.m.until(JOYSTICK, idle=True)
+            self.m.set_register("a", value)
+        self.m.until(JOYSTICK, idle=True)
+
+    def settle(self):
+        for _ in range(400):
+            if self.m.memory(ENABLED, ENABLED) != b"\0":
+                return
+            self.m.wait_frames(30)
+        raise RuntimeError("the game stopped reading the joystick")
+
+    def signature(self):
+        """Current BASIC line and text window, read between two frames."""
+        m = self.m
+        m.wait_frames(1)
+        # The flashing marker of the highlighted line is not part of the state.
+        return m.line(), m.memory(0xCC00, 0xCFC7).replace(b"#", b" ")
+
+    def play(self, limit=30, verbose=True):
+        m = self.m
+        try:
+            # The import screen and the eagle intro of side 1 end on SPACE.
+            m.wait_frames(1500)
+            m.keys(b" ")
+            m.wait_frames(600)
+            m.keys(b"  ")
+            # Line 14070 chooses which file to load at $0400 from the low
+            # bit of PEEK(162). Replay the clock byte in A at TAY, keeping
+            # both the system clock and the entire loaded buffer intact.
+            after_read = symbol(self.rom, "getcon") + 2
+            out = m.at_line(14070, address=after_read)
+            assert m.memory(0x14, 0x15) == b"\xa2\x00"
+            m.sample("jiffy", after_read, out)
+            for step in range(limit):
+                line, text = self.stop(step)
+                if verbose:
+                    print(f"  {step:2} line {line} {text[:150]}", flush=True)
+                if "IGNORANCE" in text:
+                    raise RuntimeError(f"the copy protection was answered wrongly: "
+                                       f"{self.question} with {self.answer}")
+                if TOWN in text:
+                    self.reached_town = True
+                    break
+                if step and "WELCOME TO" in text and TITLE in text:
+                    break       # a lost duel sends an unknown back to the title
+                self.react(line, text)
+            else:
+                raise RuntimeError("the first town was not reached")
+        finally:
+            self.samples = m.samples
+            m.close()
+
+
+def ranges(differences):
+    out = []
+    for address in differences:
+        if out and address == out[-1][1] + 1:
+            out[-1][1] = address
+        else:
+            out.append([address, address])
+    return out
+
+
+def differing(left, right):
+    """Addresses that differ and are not on the ignore list."""
+    ignored = set()
+    for lo, hi, _ in IGNORE:
+        ignored.update(range(lo, hi + 1))
+    return [a for a in range(0x10000) if left[a] != right[a] and a not in ignored]
+
+
+def compare(limit=30):
+    OUT.mkdir(parents=True, exist_ok=True)
+    stock = Session("")
+    stock.play(limit)
+    assert stock.reached_town, "the stock machine did not reach the town: the driver went astray"
+    native = Session("native", stock.samples)
+    native.play(limit, verbose=False)
+    assert native.reached_town, "the native machine did not reach the town where stock did"
+    for source, stream in native.m.replay.items():
+        assert next(stream, None) is None, f"unused random inputs from {source}"
+    assert len(stock.stops) == len(native.stops), (len(stock.stops), len(native.stops))
+    for step, ((line, text, left), (other, right_text, right)) in enumerate(zip(stock.stops, native.stops)):
+        assert line == other, (step, line, other)
+        if text != right_text:
+            (OUT / "screens-diff.txt").write_text("\n".join(difflib.unified_diff(
+                screen(left), screen(right), "stock", "native", lineterm="", n=0)))
+            raise AssertionError(f"step {step}: the text windows differ, see {OUT / 'screens-diff.txt'}")
+        # The conversion vectors point into the ROM: each machine must carry its own.
+        assert left[3:7] == symbol("", "flpint").to_bytes(2, "little") + symbol("", "givayf").to_bytes(2, "little"), "ADRAY1/ADRAY2 trashed on stock"
+        assert right[3:7] == symbol("native", "flpint").to_bytes(2, "little") + symbol("native", "givayf").to_bytes(2, "little"), "ADRAY1/ADRAY2 trashed on native"
+        bad = differing(left, right)
+        if bad:
+            for name, ram in (("stock", left), ("native", right)):
+                (OUT / f"{name}-{step}-screen.txt").write_text("\n".join(screen(ram)))
+            raise AssertionError(f"step {step}: {len(bad)} unexpected RAM differences at "
+                                 + " ".join(f"{lo:04x}-{hi:04x}" for lo, hi in ranges(bad)[:12]))
+    active = [(session.m.spent["active"]) for session in (stock, native)]
+    counts = {key: len(values) for key, values in stock.samples.items()}
+    town = re.search(r"[A-Z][A-Z ]+$", stock.stops[-1][1].split(" IS BUSTLING")[0].rstrip())[0]
+    print(f"Pirates! (original two-disk release): stock and native identical at "
+          f"{len(stock.stops)} stops, from the title to the town of {town}")
+    print(f"  replayed inputs: {counts.get('rnd', 0)} RND(0), {counts['jiffy']} PEEK(162), "
+          f"{sum(counts.get(f'{address:04x}', 0) for address in OSC3)} SID oscillator reads")
+    # From power-on to the town, without the frames the driver waits on purpose.
+    # Most of it is the intro and loading from the emulated drive.
+    print(f"  emulated time from power-on to the town: stock {active[0] / PAL_HZ:.2f}s  "
+          f"native {active[1] / PAL_HZ:.2f}s  {active[0] / active[1]:.3f}x")
+
+
+def attempt(limit):
+    # Emulators on a busy machine are sometimes killed; the playthrough restarts.
+    for _ in range(4):
+        try:
+            compare(limit)
+            return
+        except EOFError as error:
+            print("VICE vanished, starting over:", error, flush=True)
+    raise SystemExit("VICE kept dying")
+
+
+if __name__ == "__main__":
+    missing = [name for name, digest in DISKS.items()
+               if not (FOLDER / name).exists() or sha256((FOLDER / name).read_bytes()).hexdigest() != digest]
+    if missing:
+        print("skipped: put the original disk images " + ", ".join(missing)
+              + " into " + str(FOLDER))
+        sys.exit(0)
+    attempt(int(sys.argv[1]) if len(sys.argv) > 1 else 30)

@@ -60,11 +60,11 @@ grease jsr setend
     ldy curtol
     beq deccur
 
-;@ nodel stolop
+;@ nodel lnkprg
 nodel jsr runc
     jsr lnkprg
     lda buf
-    beq main
+    beq tomain
     lda count
     ldx #vartab
     jsr bltu
@@ -77,6 +77,15 @@ nodel jsr runc
     bpl :-
     ldy count
     dey
+
+stolop lda buf-4,y
+    sta (lowtr),y
+    dey
+    bpl stolop
+fini jsr runc
+    jsr lnkprg
+; MAIN sits at its stock address, out of branch range for nodel.
+tomain jmp main
 
 ;@ varok finptr
 varok lda #7

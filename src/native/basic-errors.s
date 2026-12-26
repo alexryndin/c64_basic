@@ -27,7 +27,7 @@ messages .incbin "messages.bin"
 special .byte " '",0
     .popseg
 
-;@ nerrox errfin
+;@ nerrox main1
 nerrox txa
     pha
     jsr iorele
@@ -40,8 +40,7 @@ nerrox txa
     lda #>messages
     sta index+1
     ldy #0
-    lda #1
-    sta index2
+    sty index2
 geterr lda #$10
 getbit lsr index2
     bne bitok
@@ -66,8 +65,12 @@ bitok ror
     bcs :+
     adc #64
     bne printmsg
-:   tax
-    lda special-27,x
+; Period software enters the BASIC main loop at the stock address with the
+; KERNAL switched out, relying on the JMP through IMAIN ($0302) alone.
+main jmp (imain)
+:   sbc #27        ;carry is still set from the CMP above
+    tax
+    lda special,x
     ldx #1
 printmsg jsr outdo
     jmp geterr
@@ -76,3 +79,24 @@ endmsg dex
     jsr stkini
     lda #<err
     ldy #>err
+errfin jsr strout
+    ldy curlin+1
+    iny
+    beq readyx
+    jsr inprt
+readyx lda #<reddy
+    ldy #>reddy
+    jsr strout
+    lda #$80        ;direct messages on
+    jsr setmsg      ;from kernal
+nmain jsr inlin
+    stx txtptr
+    sty txtptr+1
+    jsr chrget
+    tax
+    beq main
+    ldx #255
+    stx curlin+1
+    bcc main1
+    jsr crunch
+    jmp gone

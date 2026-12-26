@@ -231,9 +231,12 @@ def kernal(text):
 
 # These boundaries keep the keyboard, IEC, RS-232 and tape IRQ code at
 # stock addresses. Each area is bounded independently by ld65.
+# The editor starts at the stock $E500: programs enter its internals through
+# SYS (58629 SCREEN, 58692 clear screen, 58726 home, 58732 set cursor).
 areas = [
     (0xa000, 0xc000, "LOBASIC LOGCOEF ASM"),
-    (0xe000, 0xe9ff, "HIBASIC KPATCH EDITOR OP_letter0 OP_letter1 ASMTAIL WEIGHTSLO"),
+    (0xe000, 0xe500, "HIBASIC KPATCH OP_letter0 ASMTAIL"),
+    (0xe500, 0xe9ff, "EDITOR OP_letter1 WEIGHTSLO"),
     (0xe9ff, 0xea31, "CLEARLINE ERRMSG WEIGHTSMID TEN"),
     (0xea31, 0xed09, "KEYBOARD SHORTMSG SPECIAL OP_patterns"),
     (0xed09, 0xeebb, "SERIAL"),
@@ -250,7 +253,7 @@ areas = [
 def verify_calls(symbols):
     legacy = dict(bltuc=0xa3bf, newstt=0xa7ae, ngone=0xa7e4,
                   chkcom=0xaefd, synchr=0xaeff, snerr=0xaf08, fcerr=0xb248,
-                  gtbytc=0xb79b, getbyt=0xb79e, clrln=0xe9ff)
+                  gtbytc=0xb79b, getbyt=0xb79e, clrln=0xe9ff, main=0xa480)
     for label, address in legacy.items():
         assert symbols["." + label] == address, (label, hex(symbols["." + label]))
     assert symbols[".mltpl2"] >> 8 == symbols[".mulnext"] >> 8
@@ -271,7 +274,13 @@ def verify_calls(symbols):
 def verify_kernal(symbols):
     fixed = dict(key=0xea31, scnkey=0xea87, talk=0xed09, rsrcvr=0xef59,
                  udtim=0xf69b, stt1=0xf8e2, read=0xf92c, wrtz=0xfc6a,
-                 start=0xfce2, nmi=0xfe43, t2nmi=0xfed6, puls=0xff48)
+                 start=0xfce2, nmi=0xfe43, t2nmi=0xfed6, puls=0xff48,
+                 # Editor entries reached from BASIC: SCREEN 58629, PLOT 65520,
+                 # the cursor update after POKE 211/214 (58732 = $E56C, which
+                 # PLOT calls at $E510), clear screen 58692, home cursor 58726,
+                 # screen init 64931.
+                 iobase=0xe500, plot=0xe50a, plot10=0xe513, cint=0xe518,
+                 clsr=0xe544, nxtd=0xe566, stupt=0xe56c)
     for label, address in fixed.items():
         assert symbols["." + label] == address, label
     stock = (root / "build/kernal.bin").read_bytes()

@@ -29,7 +29,10 @@ def neofetch_disk(name):
         data = gzip.decompress(packed)
         if sha256(data).hexdigest() != GZ[2]:
             raise ValueError(f"{name}: unexpected SHA-256 after gunzip")
+        target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
+    elif sha256(target.read_bytes()).hexdigest() != GZ[2]:
+        raise ValueError(f"{name}: unexpected SHA-256")
     return target
 
 

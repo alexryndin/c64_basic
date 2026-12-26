@@ -22,8 +22,7 @@ SOURCES = {NAME: (
     "961dad3b192708fbb05e936b01bbea7448d0ee1d1b45c65367c74104c9cfd60e")}
 games.SOURCES.update(SOURCES)
 # CBM prg Studio's shifted space; everything else tokenises as is.
-convert.CONVERTERS[NAME] = convert.convert(remap={"sh space": '"+chr$(160)+"'})
-convert.install()
+games.CONVERTERS[NAME] = convert.convert(remap={"sh space": '"+chr$(160)+"'})
 
 DOWN, RIGHT, ENTER = chr(17), chr(29), "\r"
 

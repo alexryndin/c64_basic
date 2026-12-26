@@ -58,7 +58,6 @@ if __name__ == "__main__":
 # The whole quick sort as a speed measurement on a real program. The result
 # must be identical; the elapsed jiffies that line 950 prints are the timing.
 def quicksort_timed():
-    from pathlib import Path
     import re
     image = games.disk_image(QUICKSORT)
     steps = [games.Step("endcon", 102, text="ALGORITHM: QUICK SORT")]
@@ -70,17 +69,17 @@ def quicksort_timed():
         assert found, games.display(ram)[:200]
         times.append(int(found[1]))
     left, right = games.state(expected[-1], QUICKSORT), games.state(actual[-1], QUICKSORT)
-    variables = int.from_bytes(expected[-1][45:47], "little")      # VARTAB
-    offset = next(i for i in range(variables, variables + 200)     # the entry of T: name,
-                  if expected[-1][i:i + 2] == b"\x54\x00") - variables  # type, four bytes
-    for regions in (left, right):
-        # Everything but the elapsed time: the digits of the line that starts
-        # with the jiffies (the data rows contain digits as well) and the value of T.
-        rows = [re.sub(rb"^[\x30-\x39]+", b"0", regions["screen"][40 * n:40 * (n + 1)])
-                for n in range(25)]
-        regions["screen"] = b"".join(rows)
-        regions["variables"] = (regions["variables"][:offset + 2] + b"\0" * 5
-                                + regions["variables"][offset + 7:])
+    for regions, elapsed in zip((left, right), times):
+        # Mask only T and its digits on row 21. Rows 0-19 contain the
+        # sorted data, including digits which may start a row.
+        screen = regions["screen"]
+        assert screen[:800] == bytes(sorted(screen[:800]))
+        digits = str(elapsed).encode()
+        assert screen[840:].startswith(digits)
+        regions["screen"] = screen[:840] + b" " * len(digits) + screen[840 + len(digits):]
+        variables = regions["variables"]
+        offset = next(i for i in range(0, len(variables), 7) if variables[i:i+2] == b"T\0")
+        regions["variables"] = variables[:offset + 2] + b"\0" * 5 + variables[offset + 7:]
     for region in left:
         assert left[region] == right[region], (region, games.display(actual[-1])[:200])
     print(f"{QUICKSORT:32} full sort: {times[0]} jiffies on stock, {times[1]} on native  "

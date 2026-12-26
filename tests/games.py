@@ -8,7 +8,7 @@ import subprocess
 from urllib.request import urlopen
 
 from benchmark import PAL_HZ
-from vice import environment, firmware, symbol, workspace
+from vice import cia_sample, environment, firmware, symbol, workspace
 
 
 # Download only for the explicit test-games target. Keep the original media
@@ -35,7 +35,8 @@ SOURCES = {
 }
 
 
-def disk_image(name):
+def source_file(name):
+    """Verify the pinned input on both fresh downloads and cache hits."""
     source = Path(".deps/games", name)
     path, digest = SOURCES[name]
     cached = source.exists()
@@ -49,13 +50,29 @@ def disk_image(name):
     if not cached:
         source.parent.mkdir(parents=True, exist_ok=True)
         source.write_bytes(data)
-    if source.suffix == ".d64":
+    return source
+
+
+# petcat writes unshifted PETSCII letters from lower-case ASCII. Listings
+# with shifted BASIC abbreviations can opt out by registering bytes instead.
+CONVERTERS = {}
+
+
+def program(name):
+    source = source_file(name)
+    if source.suffix == ".prg":
         return source
-    prg = source
-    if source.suffix != ".prg":
-        prg = workspace / (source.stem + ".prg")
-        # petcat writes unshifted PETSCII letters from lower-case ASCII.
-        subprocess.run(["petcat", "-w2", "-o", prg], input=data.lower(), check=True)
+    data = CONVERTERS.get(name, bytes.lower)(source.read_bytes())
+    prg = workspace / (source.stem + ".prg")
+    subprocess.run(["petcat", "-w2", "-o", prg], input=data, check=True)
+    return prg
+
+
+def disk_image(name):
+    if name.endswith(".d64"):
+        return source_file(name)
+    prg = program(name)
+    source = Path(name)
     disk = workspace / (source.stem + ".d64")
     subprocess.run(["c1541", "-format", "games,64", "d64", disk, "-write", prg, source.stem],
                    check=True, stdout=subprocess.DEVNULL)
@@ -173,7 +190,7 @@ def replay(rom, image, steps, samples=None, boot=None, limit=183):
         commands.append("until c08a")
     commands.append("stopwatch reset")
     loop = symbol(rom, "loop3")
-    rnd = symbol(rom, "strnex")
+    rnd = cia_sample(rom)
     reads = iter(samples or ())
     dumps = []
     for number, step in enumerate(steps):
@@ -202,7 +219,8 @@ def replay(rom, image, steps, samples=None, boot=None, limit=183):
     # Sell It's character set at $3000-$3fff overlaps its arrays at the
     # default load address. Move the BASIC start on both machines.
     prefix = "poke44,64:poke16384,0:new\\n" if image.stem == "sellit" else ""
-    args = ["x64sc", "-default", "-pal", *firmware(rom), "-console", "-nativemonitor",
+    args = ["x64sc", "-default", "-pal", "-raminitrandomchance", "0",
+            *firmware(rom), "-console", "-nativemonitor",
             "+sound", "-warp", "-drive8truedrive", "+trapdevice8", "-8", disk,
             "-limitcycles", str(int(limit * PAL_HZ)), "-initbreak", hex(symbol(rom, "run")),
             "-moncommands", script, "-keybuf", prefix + (boot or 'load"*",8\\nrun\\n')]

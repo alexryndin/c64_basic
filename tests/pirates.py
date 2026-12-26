@@ -7,9 +7,8 @@ question into the first town, reacting to whatever menu is on the screen,
 and checks that the native ROM pair reaches the identical state at every
 input wait.
 
-The game has two sources of randomness besides RND(1): RND(0) reads the CIA
-timers and its own code reads the SID's third oscillator. Both are recorded
-on the stock machine and fed to the native one.
+Record the CIA timers read by RND(0), the SID's third oscillator and the
+jiffy clock read by PEEK(162) on stock and replay them on the native machine.
 
 The disk images are not distributed with this repository. Put PIRATES1.D64
 and PIRATES2.D64 of the original MicroProse release into
@@ -101,9 +100,9 @@ class Session:
         self.name = (rom or "stock") + tag    # file names for dumps and screenshots
         self.force = force                    # (month, half): answer to give instead of the table
         self.m = Machine(rom, disk=FOLDER / "PIRATES1.D64", keybuf='load"*",8,1\\n',
-                         log=OUT / f"monitor-{self.name}.log", strict=strict)
+                         log=OUT / f"monitor-{self.name}.log", strict=strict, limit=900)
         self.m.sources = {f"{address:04x}": address for address in OSC3}
-        if samples:
+        if samples is not None:
             self.m.replay = {key: iter(values) for key, values in samples.items()}
         self.named = False
         self.duel = False
@@ -203,7 +202,7 @@ class Session:
         m = self.m
         m.wait_frames(1)
         # The flashing marker of the highlighted line is not part of the state.
-        return m.line(), m.memory(0xCC00, 0xCFC8).replace(b"#", b" ")
+        return m.line(), m.memory(0xCC00, 0xCFC7).replace(b"#", b" ")
 
     def play(self, limit=30, verbose=True):
         m = self.m
@@ -213,6 +212,13 @@ class Session:
             m.keys(b" ")
             m.wait_frames(600)
             m.keys(b"  ")
+            # Line 14070 chooses which file to load at $0400 from the low
+            # bit of PEEK(162). Replay the clock byte in A at TAY, keeping
+            # both the system clock and the entire loaded buffer intact.
+            after_read = symbol(self.rom, "getcon") + 2
+            out = m.at_line(14070, address=after_read)
+            assert m.memory(0x14, 0x15) == b"\xa2\x00"
+            m.sample("jiffy", after_read, out)
             for step in range(limit):
                 line, text = self.stop(step)
                 if verbose:
@@ -259,6 +265,8 @@ def compare(limit=30):
     native = Session("native", stock.samples)
     native.play(limit, verbose=False)
     assert native.reached_town, "the native machine did not reach the town where stock did"
+    for source, stream in native.m.replay.items():
+        assert next(stream, None) is None, f"unused random inputs from {source}"
     assert len(stock.stops) == len(native.stops), (len(stock.stops), len(native.stops))
     for step, ((line, text, left), (other, right_text, right)) in enumerate(zip(stock.stops, native.stops)):
         assert line == other, (step, line, other)
@@ -280,8 +288,8 @@ def compare(limit=30):
     town = re.search(r"[A-Z][A-Z ]+$", stock.stops[-1][1].split(" IS BUSTLING")[0].rstrip())[0]
     print(f"Pirates! (original two-disk release): stock and native identical at "
           f"{len(stock.stops)} stops, from the title to the town of {town}")
-    print(f"  replayed random inputs: {counts.get('rnd', 0)} RND(0) and "
-          f"{sum(n for key, n in counts.items() if key != 'rnd')} SID oscillator reads")
+    print(f"  replayed inputs: {counts.get('rnd', 0)} RND(0), {counts['jiffy']} PEEK(162), "
+          f"{sum(counts.get(f'{address:04x}', 0) for address in OSC3)} SID oscillator reads")
     # From power-on to the town, without the frames the driver waits on purpose.
     # Most of it is the intro and loading from the emulated drive.
     print(f"  emulated time from power-on to the town: stock {active[0] / PAL_HZ:.2f}s  "

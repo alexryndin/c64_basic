@@ -19,8 +19,7 @@ SOURCES = {NAME: (
     "0d6d2a354e06e08e4e4affcd530def9b624cf79aec7edecccc06c91c61be9511")}
 games.SOURCES.update(SOURCES)
 # CBM prg Studio: `{down*25}` repeats and two statements abbreviated with `?`.
-convert.CONVERTERS[NAME] = convert.convert(repeat=True, question=True)
-convert.install()
+games.CONVERTERS[NAME] = convert.convert(repeat=True, question=True)
 
 MOVES = [(2, 1), (1, 1),                                     # false moves
          (1, 3), (1, 2), (3, 2), (1, 3), (2, 1), (2, 3), (1, 3),   # three disks to pole 3

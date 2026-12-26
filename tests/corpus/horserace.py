@@ -1,11 +1,9 @@
 """Horse Race v4 (Eyvind Ebsen 2025, no licence file in the repository): a nine
 player betting game in pure BASIC V2 (180 lines, one file "horserace").
 
-Every race reseeds with RND(-TI) (line 45) and every RND(1) of the race
-animation and every RND(0) of the computer players' picks reads the CIA2
-timers before entering STRNEX, so each of those calls is one replayed sample.
-The jiffy clock is frozen right before each reseed with a fixed TI (1, 2, 3),
-which makes the three races RND(-1), RND(-2) and RND(-3).
+Only the computer players' RND(0) picks read CIA1. Each race reseeds with
+RND(-TI) (line 45); freeze TI at 1, 2, 3 times 65536 before each reseed. Both machines
+calculate the whole RND(1) sequence of the animation independently.
 
 The replay covers the settings menu (hi-score table, "force keypress" waits,
 statistics), nine player names, three complete races with their results and
@@ -24,7 +22,7 @@ THAW_TI = ("t 033c 033d 0314",)
 
 
 def freeze_ti(value):
-    """CINV := stub in the cassette buffer (acknowledge the timer, pop A/X/Y, RTI), TI := value."""
+    """CINV := IRQ stub in the cassette buffer. TI is big endian, starting at $A0."""
     return ("t 0314 0315 033c", "> 033e ad 0d dc 68 a8 68 aa 68 40",
             "> 0314 3e 03", f"> 00a0 {value:02x} 00 00")
 
@@ -34,12 +32,12 @@ def wait(text, **extra):
     return games.Step("get", 507, " ", text, at_line=True, **extra)
 
 
-def race(number, price, seed, horse, top3, calls, winners, coins, left):
+def race(number, price, seed, horse, top3, winners, coins, left):
     """One race: the pick, the five key waits, with the timer samples counted in between."""
     yield games.Step("input", 29, f"{horse}\r",
                      f"# {number} RACE OF THE DAY. BET PRICE IS {price} PLAYER SAM PICK A HORSE (1-9)")
     yield wait("LETS GET READY FOR THE RACE!", random_calls=8, commands=freeze_ti(seed))
-    yield wait(top3, random_calls=calls, commands=THAW_TI)
+    yield wait(top3, commands=THAW_TI)
     yield wait(winners)
     yield wait(coins)
     yield wait(left)
@@ -62,15 +60,15 @@ def horserace():
     # Race 1: SAM's horse 1 loses; race 2: horse 2 is second; race 3: horse 3 is second.
     # The computer players' picks come from RND(0), so only SAM's lines and the
     # race itself (TOP 3, seeded) are asserted; the coins of CPU players vary.
-    yield from race(1, 33, 1, 1, "TOP 3: # 1. HORSE 4 # 2. HORSE 3 # 3. HORSE 8", 218,
+    yield from race(1, 33, 1, 1, "TOP 3: # 1. HORSE 4 # 2. HORSE 3 # 3. HORSE 8",
                     "WINNING PLAYERS:",
                     "PLAYER COINS SAM 100 ",
                     "BET PRICE GOES UP TO 43 COINS 9 PLAYERS LEFT IN THE GAME!")
-    yield from race(2, 43, 2, 2, "TOP 3: # 1. HORSE 6 # 2. HORSE 2 # 3. HORSE 5", 230,
+    yield from race(2, 43, 2, 2, "TOP 3: # 1. HORSE 6 # 2. HORSE 2 # 3. HORSE 5",
                     "PLAYER SAM WINS X2.5 ( 107 )",
                     "PLAYER COINS SAM 164 ",
                     "BET PRICE GOES UP TO 53 COINS 9 PLAYERS LEFT IN THE GAME!")
-    yield from race(3, 53, 3, 3, "TOP 3: # 1. HORSE 5 # 2. HORSE 3 # 3. HORSE 1", 215,
+    yield from race(3, 53, 3, 3, "TOP 3: # 1. HORSE 5 # 2. HORSE 3 # 3. HORSE 1",
                     "PLAYER SAM WINS X2.5 ( 132 )",
                     "PLAYER COINS SAM 243 ",
                     "PLAYERS LEFT IN THE GAME!")

@@ -1,13 +1,10 @@
 """jyoberle/c64asm (MIT) on both PAL ROM pairs: a two-pass 6502 assembler written in
 BASIC V2 that stores its source in the BASIC editor.  The documented bootstrap moves
-TXTTAB to $1001 with POKE 44,16 and SYS 42291 (stock $A533, the CLR statement
-entry), loads the assembler above the source with LOAD ...,8 and RUNs it; the
+TXTTAB to $1001 with POKE 44,16 and SYS 42291 (stock $A533, LNKPRG),
+loads the assembler above the source with LOAD ...,8 and RUNs it; the
 object at $C000 prints HELLO WORLD."""
-from hashlib import sha256
-from pathlib import Path
 import subprocess
 import sys; sys.path.insert(0, "tests"); import games
-from urllib.request import urlopen
 from games import Step
 
 NAME = "apps-c64asm.d64"
@@ -18,33 +15,19 @@ games.SOURCES["apps-c64asm.bas"] = (
     "jyoberle/c64asm/5ea08d35479c0e9a87fb277fca01cd165b80e913/c64asm.bas",
     "b3c8e086086d296dcbdd8d798fcdf4b072a3464137e1ef32efd29db6b5984dd9")
 
+# petcat recognises shifted abbreviations like goS and leF only in mixed case.
+games.CONVERTERS["apps-c64asm.bas"] = bytes
 _disk_image = games.disk_image
 
 
 def c64asm_disk(name):
-    """One disk with the example source (a BASIC text at $0801) and the assembler.
-
-    c64asm.bas uses C64 abbreviations in mixed case (goS, leF, tH, aS, mI) that
-    petcat only turns into tokens when the case is kept; games.disk_image()
-    lower-cases every listing first, which breaks line 1110 (?TYPE MISMATCH ERROR
-    IN 1110 after a minute).  The assembler is therefore tokenized here as is;
-    the result differs from the author's tape version only in blank padding."""
+    """One disk with the example source (a BASIC text at $0801) and the assembler."""
     if name != NAME:
         return _disk_image(name)
-    games.disk_image("apps-asmex.bas")             # lower-case file: fine, leaves a .prg in the workspace
-    source = Path(".deps/games/apps-c64asm.bas")
-    if not source.exists():
-        path, digest = games.SOURCES["apps-c64asm.bas"]
-        with urlopen("https://raw.githubusercontent.com/" + path, timeout=30) as response:
-            data = response.read()
-        if sha256(data).hexdigest() != digest:
-            raise ValueError("apps-c64asm.bas: unexpected SHA-256")
-        source.write_bytes(data)
-    prg = games.workspace / "apps-c64asm.prg"
-    subprocess.run(["petcat", "-w2", "-o", prg], input=source.read_bytes(), check=True)
     disk = games.workspace / NAME
-    subprocess.run(["c1541", "-format", "apps,64", "d64", str(disk), "-write",
-                    str(games.workspace / "apps-asmex.prg"), "asmex", "-write", str(prg), "c64asm"],
+    subprocess.run(["c1541", "-format", "apps,64", "d64", disk,
+                    "-write", games.program("apps-asmex.bas"), "asmex",
+                    "-write", games.program("apps-c64asm.bas"), "c64asm"],
                    check=True, stdout=subprocess.DEVNULL)
     return disk
 
@@ -63,7 +46,7 @@ def c64asm():
     # VARTAB still at the old end of text the pointers are inconsistent, which
     # games.state() rejects.  The dumps below show that both machines leave the
     # same state behind: TXTTAB $1001, three link bytes 00 00 00, VARTAB $1003,
-    # MEMSIZ $A000, Y (781) = 7 after SYS 42291.
+    # MEMSIZ $A000. PEEK(781) reads the saved X register.
     yield Step("poke", DIRECT, 'LOAD"C64ASM",8\r',
                text="POKE44,16:SYS42291:POKE46,PEEK(35):POKE45,PEEK(781)+2:CLR:NEW")
     yield Step("cload", DIRECT, "RUN\r", 'LOAD"C64ASM",8')

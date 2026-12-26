@@ -5,7 +5,7 @@ Commodore BASIC V2 listing (`AdventuresBasicService.toBasic`): every location
 is a block of PRINT lines, the options, `INPUT "CHOICE";C`, one `IF C=n THEN
 GOTO` per option and a `GOTO` back for any other number; a location without
 options prints "THE END" and ends. No RND, no SYS. The generator is ported
-here line for line (same line numbers) and `convert.py` tokenises the result
+here line for line (same line numbers) and `games.py` tokenises the result
 (lower-cased, as the web application tells its users to paste it).
 The scenario walks `rainbow-bell-adventure.json` (24 locations, 2 ends) from
 the village gate through the cave to the island and the festival, including an
@@ -16,9 +16,7 @@ import re
 import sys
 import unicodedata
 sys.path.insert(0, "tests")
-sys.path.insert(0, "tests/corpus")
 import games  # noqa: E402
-import convert  # noqa: E402
 
 NAME = "text-cyoa-rainbow-bell.json"
 SOURCES = {NAME: (
@@ -128,11 +126,10 @@ def to_basic(adventure):
 
 
 def listing(data):
-    return to_basic(json.loads(data))[0].encode("ascii")
+    return to_basic(json.loads(data))[0].encode("ascii").lower()
 
 
-convert.CONVERTERS[NAME] = listing
-convert.install()
+games.CONVERTERS[NAME] = listing
 
 # (location, choice): the second entry is an invalid choice that re-asks.
 PATH = [("village-gate", 1), ("flower-garden", 2), ("dark-woods", 2), ("friendly-cave", 9),
@@ -140,20 +137,8 @@ PATH = [("village-gate", 1), ("flower-garden", 2), ("dark-woods", 2), ("friendly
         ("old-village", 1), ("little-bakery", 1), ("village-square", 1), ("village-festival", 2)]
 
 
-def adventure():
-    from hashlib import sha256
-    from pathlib import Path
-    from urllib.request import urlopen
-    path, digest = games.SOURCES[NAME]
-    source = Path(".deps/games", NAME)
-    data = source.read_bytes() if source.exists() else urlopen(
-        "https://raw.githubusercontent.com/" + path, timeout=30).read()
-    assert sha256(data).hexdigest() == digest
-    return json.loads(data)
-
-
 def scenario():
-    story = adventure()          # same pinned file and digest as the harness
+    story = json.loads(games.source_file(NAME).read_bytes())
     _, choices = to_basic(story)
     texts = {location["id"]: escape(lines_of(location["text"])[0]) for location in story["locations"]}
     for place, choice in PATH:

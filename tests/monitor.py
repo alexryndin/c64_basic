@@ -18,7 +18,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from vice import environment, firmware, symbol
+from vice import cia_sample, environment, firmware, symbol
 
 
 # The monitor prompt, e.g. "(C:$a474) ". VICE buffers stdout when it is a
@@ -48,7 +48,7 @@ class Machine:
                  strict=True):
         self.rom = rom
         self.strict = strict       # fail when the recorded inputs do not suffice
-        self.rnd = symbol(rom, "strnex")       # follows the four timer reads of RND(0)
+        self.rnd = cia_sample(rom)
         self.sources = {}                      # name -> instruction after a random byte read
         self.samples = {}                      # name -> recorded values of the stock run
         self.replay = None                     # name -> iterator of recorded values
@@ -58,7 +58,10 @@ class Machine:
         self.waiting = False
         self.cycles = 0
         self.spent = {"idle": 0, "active": 0}
-        args = ["x64sc", "-default", "-pal", *firmware(rom), "-console", "-nativemonitor",
+        # Compare with identical power-on RAM, including bytes read by a
+        # listing before it writes them (e.g. 2checker.bas at $C000).
+        args = ["x64sc", "-default", "-pal", "-raminitrandomchance", "0",
+                *firmware(rom), "-console", "-nativemonitor",
                 "+sound", "-warp", "-initbreak", hex(symbol(rom, "readyx") if rom else 0xA474)]
         if disk:
             args += ["-drive8truedrive", "+trapdevice8", "-8", str(disk)]
@@ -158,7 +161,7 @@ class Machine:
 
         After RND(0) the FAC holds the four timer bytes; after any other
         source the byte is in A. Writing the values back is a no-op on stock."""
-        stream = self.replay.get(name) if self.replay is not None else None
+        stream = self.replay.get(name, iter(())) if self.replay is not None else None
         if name == "rnd":
             for _ in range(5):
                 text = self.cmd("m 0062 0065", record=False)
@@ -189,8 +192,16 @@ class Machine:
 
     def memory(self, start, stop):
         text = self.cmd(f"m {start:04x} {stop:04x}", record=False)
-        return b"".join(bytes.fromhex(h) for h in
-                         re.findall(r">C:[0-9A-F]{4} +((?:[0-9A-F]{2} ?)+)", text, re.I))
+        # VICE separates four-byte groups with two spaces, then leaves at
+        # least three spaces before the PETSCII preview (which may look hex).
+        data = bytearray()
+        for address, row in re.findall(r"^>C:([0-9a-f]{4}) +(.+)", text, re.I | re.M):
+            if int(address, 16) != start + len(data):
+                raise ValueError(f"unexpected memory row at ${address}")
+            data.extend(bytes.fromhex(row.split("   ", 1)[0]))
+        if len(data) != stop - start + 1:
+            raise ValueError(f"read {len(data)} bytes at ${start:04x}-${stop:04x}")
+        return bytes(data)
 
     def dump(self, path):
         path = Path(path)

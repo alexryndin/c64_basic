@@ -3,13 +3,10 @@ BASIC V2 (239 lines, source `scoundretscii.bas`; the shipped `.prg` is a
 compiled build and was not used). Sprites, raster WAIT 53266,255, GET with the
 cursor keys and a high-score file "SCORES" on the disk (created by the game).
 
-All randomness comes from RND: the seed RND(-(TI-Z+HS)) degenerates to RND(0)
-on a fresh disk, the 51-step shuffle and the "last monster" word use RND(1);
-every one of these calls reads the CIA2 timers, so each is a replayed sample
-and the deck differs on every stock run. The replay therefore only asserts
-text that does not depend on the shuffle: the title, the first room and the
-menu lines, the cursor moves, one flee and one discard (a monster costs at
-most 13 of the 20 hit points), and relies on games.compare() for the rest.
+Fix TI at both clock reads used for the seed RND(-(TI-Z+HS)). The 51-step
+shuffle and the "last monster" word use RND(1), so both machines must
+generate the same deck themselves. Check the title, the first room and
+the menu lines, cursor moves, one flee and one discard.
 """
 import sys
 sys.path.insert(0, "tests")
@@ -38,16 +35,18 @@ def scoundretscii():
     # where the music loop polls the keyboard queue in line 7420.
     yield games.Step("dim", 4, text="READY.", commands=FREEZE_TI)
     yield games.Step("peek", 7420, " ", "SCOUNDRETSCII", at_line=True, commands=THAW_TI)
+    # 317 jiffies between title and shuffle. Release the clock after seeding.
+    yield games.Step("let", 1050, at_line=True, commands=(*FREEZE_TI, "> 00a0 00 01 3d"))
+    yield games.Step("for", 1050, at_line=True, commands=THAW_TI)
     # Every stop below is the GET in line 30; the key goes in at the stop.
-    # First room: 1 seed + 51 shuffle + 1 status draw.
-    yield games.Step("get", 30, "\x1d", STATUS, at_line=True, random_calls=53)       # right
+    yield games.Step("get", 30, "\x1d", STATUS, at_line=True)                        # right
     yield games.Step("get", 30, "\x1d", STATUS, at_line=True)                        # right
     yield games.Step("get", 30, commands=key(0x9d), text=STATUS, at_line=True)        # left
     # Flee (UP): the four room cards go to the bottom of the deck, a new room is dealt.
     yield games.Step("get", 30, commands=key(0x91), text=ROOM, at_line=True)
-    yield games.Step("get", 30, "\x11", STATUS, at_line=True, random_calls=1)        # down
+    yield games.Step("get", 30, "\x11", STATUS, at_line=True)                        # down
     # Discard (DOWN) the first card; its effect depends on the shuffle.
-    yield games.Step("get", 30, "\x1d", "LAST MONSTER", at_line=True, random_calls=1)
+    yield games.Step("get", 30, "\x1d", "LAST MONSTER", at_line=True)
     yield games.Step("get", 30, commands=key(0x9d), text=ROOM, at_line=True)
     yield games.Step("get", 30, text="LAST MONSTER", at_line=True)
 

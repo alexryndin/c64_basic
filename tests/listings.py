@@ -1,12 +1,10 @@
 """Type-in programs from books and magazines on both ROM pairs.
 
 Every listing is tokenized, put on a disk and run with one generic sequence
-of answers, so that programs which ask something get an input: `1` RETURN
-for INPUT and a space for GET. At every question and at the end of the
-program the state (screen, program text, variables, arrays and strings)
-must be identical on stock and native. Listings that read the jiffy clock
-or the hardware random generator cannot match byte for byte; they only
-have to ask the same questions in the same lines and to end the same way.
+of answers: `1` RETURN for INPUT and a space for GET. Compare screen,
+program text, variables, arrays and strings at every common stop. Report
+matching BASIC errors separately. For clock and hardware random inputs,
+report state differences even if the sequence of stops is identical.
 
 usage: python3 tests/listings.py [fragment of a listing's name ...]
 """
@@ -41,15 +39,10 @@ LIMIT = 15            # emulated seconds per machine and listing
 QUESTIONS = 40        # answers at most
 # The clock, the hardware random generator, the raster register and the SID's
 # third oscillator make a listing timing dependent.
-TIMING = re.compile(r"\bti\$?|rnd\s*\(\s*[0.]\s*\)|\b5327[01]\b|\b54299\b"
-                    r"|peek\s*\(\s*\w+\s*\+\s*27\s*\)", re.I)
+TIMING = re.compile(r"\bti\b|rnd\s*\(\s*[0.]\s*\)"
+                    r"|peek\s*\(\s*(?:16[012]|5326[56]|54299|\w+\s*\+\s*27)\s*\)", re.I)
 # RND(X) with an X that the listing never assigns is RND(0) as well.
-NEVER_SET = r"rnd\s*\(\s*(\w+)\s*\)"
-# Listings that read memory nothing has written: its content after power-on
-# is arbitrary (and in VICE depends on the reset code path).
-GARBAGE = {
-    "9rotate.bas": "peeks $C000 before anything was loaded there",
-}
+NEVER_SET = r"rnd\s*\(\s*([a-z]\w*)\s*\)"
 REGIONS = ("screen", "pointers", "program", "variables", "arrays", "strings")
 
 
@@ -109,12 +102,15 @@ def play(rom, image, stem):
         for _ in range(QUESTIONS):
             dump = OUT / f"{stem}-{rom or 'stock'}.bin"
             try:
-                where, _ = machine.until_any((input_pc, get_pc, end_pc, error_pc))
+                where, out = machine.until_any((input_pc, get_pc, end_pc, error_pc))
             except CycleLimit:      # VICE is gone; compare what was collected
                 stops.append(("limit", None, None))
                 break
             ram = machine.dump(dump)
             kind = kinds[where]
+            if where == error_pc:
+                # X holds the BASIC error number at the entry to ERROR.
+                kind += ":" + re.search(r"\bX:([0-9a-f]{2})\b", out, re.I)[1]
             stops.append((kind, int.from_bytes(ram[57:59], "little"), ram))
             if kind not in ("input", "get"):
                 break
@@ -127,17 +123,21 @@ def play(rom, image, stem):
 def regions(ram):
     start, variables, arrays, end, heap = (
         int.from_bytes(ram[i:i + 2], "little") for i in range(43, 53, 2))
+    # MEMSIZ can be lowered to reserve RAM (e.g. a character set at $3000).
+    # Bytes above it are not BASIC strings and may still hold power-on noise.
+    top = int.from_bytes(ram[55:57], "little")
     return {
         "screen": ram[1024:2024],
-        "pointers": ram[43:53],
-        "program": ram[0x801:variables] if 0x801 <= variables <= 0xA000 else b"",
+        "pointers": ram[43:53] + ram[55:57],
+        "program": ram[start:variables] if 0x801 <= start <= variables <= 0xA000 else b"",
         "variables": ram[variables:arrays] if variables <= arrays <= 0xA000 else b"",
         "arrays": ram[arrays:end] if arrays <= end <= 0xA000 else b"",
-        "strings": ram[heap:0xA000] if 0x801 <= heap <= 0xA000 else b"",
+        "strings": ram[heap:top] if 0x801 <= heap <= top <= 0xA000 else b"",
     }
 
 
 def timing_dependent(text):
+    text = re.sub(r'"[^"\n]*"?|\brem\b.*', ' ', text, flags=re.I)
     if TIMING.search(text):
         return True
     for name in re.findall(NEVER_SET, text, re.I):
@@ -148,7 +148,7 @@ def timing_dependent(text):
 
 def compare(text, stock, native):
     """Return (verdict, detail). The stock machine decides what is compared."""
-    timing = timing_dependent(text)
+    timed = False
     # A program that never ends asks as many questions as fit into the time:
     # the faster machine gets further. Compare the questions both reached.
     limited = [bool(s) and s[-1][0] == "limit" for s in (stock, native)]
@@ -164,15 +164,18 @@ def compare(text, stock, native):
     for number, ((kind, line, left), (_, other, right)) in enumerate(zip(stock, native)):
         if line != other:
             return "DIFF", f"stop {number} ({kind}): line {line} on stock, {other} on native"
-        if timing:
-            continue
         here, there = regions(left), regions(right)
         for region in REGIONS:
             if here[region] != there[region]:
-                where = next(i for i in range(len(here[region])) if here[region][i:i + 1] != there[region][i:i + 1])
+                if region != "program" and timing_dependent(text):
+                    timed = True
+                    continue
+                where = next(i for i in range(max(len(here[region]), len(there[region])))
+                             if here[region][i:i + 1] != there[region][i:i + 1])
                 return "DIFF", (f"stop {number} ({kind}, line {line}): {region} differs at offset {where}; "
                                 f"screen stock: {display(left)[-90:]!r} native: {display(right)[-90:]!r}")
-    return ("TIMING" if timing else "SAME"), display(stock[-1][2]).strip()[-70:]
+    verdict = "SAME_ERROR" if stock[-1][0].startswith("error:") else "SAME"
+    return ("TIMING" if timed else verdict), display(stock[-1][2]).strip()[-70:]
 
 
 def run(item):
@@ -187,8 +190,6 @@ def run(item):
     except Exception as error:           # emulator died, monitor problem, ...
         return name, path.name, "ERROR", repr(error)[:150]
     verdict, detail = compare(text, stock, native)
-    if verdict == "DIFF" and path.name in GARBAGE:
-        verdict, detail = "GARBAGE", GARBAGE[path.name] + "; " + detail[:90]
     return name, path.name, verdict, detail
 
 
@@ -203,11 +204,11 @@ if __name__ == "__main__":
     counts = {}
     for name, listing, verdict, detail in sorted(results):
         counts[verdict] = counts.get(verdict, 0) + 1
-        if verdict not in ("SAME", "TIMING", "NOCHECK", "SKIP", "GARBAGE"):
+        if verdict not in ("SAME", "SAME_ERROR", "NOCHECK", "SKIP"):
             print(f"{verdict:7} {name}/{listing:24} {detail}")
     same, timing = counts.get("SAME", 0), counts.get("TIMING", 0)
     print(", ".join(f"{count} {verdict}" for verdict, count in sorted(counts.items())))
-    print(f"{same} listings identical on both ROM pairs, {timing} timing-dependent ones ended alike, "
-          f"{counts.get('GARBAGE', 0)} read unwritten memory, {counts.get('SKIP', 0)} could not be "
-          f"tokenized, {counts.get('NOCHECK', 0)} never ask or end (nothing to compare)")
+    print(f"{same} matched at the common stops, {counts.get('SAME_ERROR', 0)} matched up to a BASIC error, "
+          f"{timing} timing-dependent ones matched only the stops, {counts.get('SKIP', 0)} could not be "
+          f"tokenized, {counts.get('NOCHECK', 0)} had no common stops within the time limit")
     sys.exit(1 if counts.get("DIFF") or counts.get("ERROR") else 0)

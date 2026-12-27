@@ -78,10 +78,19 @@ zz2=buf+1
 inputn jsr inputchan
     jsr notqti
 
-;@ cmd saveit
+; PRINT# and CMD pass the first token and its flags to PRINT. CHKOUT
+; may replace A even on success. Keep the error code live for EREXIT.
+;@ cmd strdon
 cmd jsr getbyt
     beq saveit
     jsr chkcom
+saveit php
+    pha
+    stx channl
+    jsr coout
+    pla
+    plp
+    jmp print
 
 ; EVAL has just checked the first character and reset X. Skip the
 ; repeated CHRGOT and letter checks on the variable-read path.

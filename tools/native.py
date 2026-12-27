@@ -57,8 +57,7 @@ def sources(part, trial=False):
                                  "-I", root / "src", "--bin-include-dir", root / "build",
                                  f"{part}.s", "-l", f"{part}.lst"], cwd=out,
                                 capture_output=True, text=True)
-        errors = [line for line in result.stderr.splitlines() if "Error" in line]
-    if errors:
+    if result.returncode:
         raise RuntimeError(result.stderr[-2000:])
 
 
@@ -252,8 +251,8 @@ def basic(text):
         ("chke0 .byt $00", 'conversions .word flpint,givayf|checkseg:|.pushseg|.segment "CHECKSUM"|chke0 .byt $00|.popseg'),
         ("bpl initv1|rts", "bpl initv1|vecrts rts"),
         ("errdir ldx curlin+1|inx|bne dimrts", "errdir ldx curlin+1|inx|bne vecrts"),
-        # Only CMD calls COOUT and ignores A and X afterwards. CHKOUT
-        # already returns the status in A with carry set.
+        # CMD preserves A at the call site. On error pass CHKOUT's
+        # status straight through to EREXIT.
         ("jsr ppach|bcs erexit|rts", "jsr $ffc9|bcs erexit|rts"),
         ("ppach pha|jsr $ffc9|tax|pla|bcc ppach0|txa|ppach0 rts", ""),
         # REASON always returns at once when INITMS runs (TXTTAB is below
@@ -300,7 +299,6 @@ slots = {
     "ngone": ["rmulc", "restor"],
     "let": ["fndfor"],
     "printn": ["weights"],
-    "cmd": [2],
     "strout": ["n9999"],
     "outspc": ["getdest"],
     "frmnum": ["freedesc", "OPERAND"],
@@ -339,12 +337,11 @@ FIXED = {"bvtrs": "fre", "restor": "ngone"}
 # The stock entry point that a slot's room is measured to, when the native
 # routine in front of it has another length than in V2.
 # The TI$ parser is entered by the BASIC-BOSS runtime at $A9E3, behind
-# the string descriptor check of LET. The two slots before PRINT# and
-# CMD leave PRINT at $AAA0.
+# the string descriptor check of LET.
 # LIST with an upper bound falls through to LSTEND; odd powers of a
 # negative number fall through to NEGOP. Insert only before the branch
 # targets LIST and FPWRT1, never on either fall-through path.
-PIN_OF = {"bltu": "bltuc", "list": "lstend", "let": "tistring", "cmd": "print",
+PIN_OF = {"bltu": "bltuc", "list": "lstend", "let": "tistring",
           "fpwrt1": "negop", "panic": "ready"}
 
 
@@ -354,11 +351,10 @@ PINNED = dict(
     usrloc=0xa058, bltuc=0xa3bf, getstk=0xa3fb, reason=0xa408, error=0xa437, nerrox=0xa43a,
     errfin=0xa469, readyx=0xa474, main=0xa480, nmain=0xa483, fini=0xa52a, lnkprg=0xa533,
     inlin=0xa560, crunch=0xa579, ncrnch=0xa57c, mustcr=0xa5ac, reser=0xa5b6, rescon=0xa5b8,
-    getbpt=0xa5c7, stuffh=0xa5c9, nthis1=0xa5f9, crdone=0xa609, fndlin=0xa613, runc=0xa659,
+    getbpt=0xa5c7, stuffh=0xa5c9, nthis1=0xa5f9, crdone=0xa609, fndlin=0xa613, runc=0xa659, clear=0xa65e,
     lstend=0xa6bb, nqplop=0xa71a, newstt=0xa7ae, ngone=0xa7e4, tistring=0xa9e3, printn=0xaa80,
-    print=0xaaa0, strout=0xab1e,
-    strprt=0xab21,
-    outspc=0xab3b, outdo=0xab47, frmnum=0xad8a, frmevl=0xad9e, eval=0xae83, neval=0xae86, qdot=0xaead,
+    cmd=0xaa86, print=0xaaa0, strout=0xab1e, strprt=0xab21, outspc=0xab3b, outqst=0xab45, outdo=0xab47,
+    frmnum=0xad8a, frmevl=0xad9e, eval=0xae83, neval=0xae86, qdot=0xaead,
     chkcls=0xaef7, chkopn=0xaefa, chkcom=0xaefd, synchr=0xaeff, snerr=0xaf08, readclock=0xaf7b,
     floatclock=0xaf7e, gettim=0xaf84, packclock=0xaf87, orop=0xafe6, andop=0xafe9,
     ptrget=0xb08b, flpint=0xb1aa, ayint=0xb1bf, fcerr=0xb248, fre=0xb37d, givayf=0xb391,
@@ -370,10 +366,10 @@ PINNED = dict(
     movfa=0xbbfc,
     movaf=0xbc0c, round=0xbc1b,
     sign=0xbc2b, sgn=0xbc39, float=0xbc3c, floatc=0xbc49, floatb=0xbc4f, abs=0xbc58,
-    fcomp=0xbc5b, qint=0xbc9b, int=0xbccc, fin=0xbcf3, inprt=0xbdc2, linprt=0xbdcd, fout=0xbddd,
+    fcomp=0xbc5b, qint=0xbc9b, int=0xbccc, fin=0xbcf3, finlog=0xbd7e, inprt=0xbdc2, linprt=0xbdcd, fout=0xbddd,
     foutc=0xbddf, sqr=0xbf71, fpwrt=0xbf7b, negop=0xbfb4, exp=0xbfed, rnd=0xe097,
     cos=0xe264, sin=0xe26b, tantail=0xe2d0, atn=0xe30e, ready=0xe386, nerror=0xe38b,
-    init=0xe394, clrln=0xe9ff)
+    init=0xe394, initat=0xe3a2, clrln=0xe9ff)
 
 
 def place_basic(text, trial=False):

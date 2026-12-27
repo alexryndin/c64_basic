@@ -28,6 +28,12 @@ cases = [
     '10 FOR I=1 TO 5:PRINT I;:NEXT\n20 PRINT "END"\n15 PRINT "TEST"\n'
     '10 PRINT "REPLACE"\n15\nLIST\nRUN\n',
     '10 OPEN 1,3:PRINT#1,"SCREEN":CLOSE 1:PRINT "OK"\nRUN\n',
+    # CHKOUT can clobber A. PRINT must still see the first separator or
+    # formatting token, as well as the end-of-statement flag for PRINT#1.
+    '10 OPEN 1,3:PRINT#1,TAB(9);"HERE":PRINT#1,SPC(5)"OK"\n'
+    '20 PRINT#1,;"LEFT":PRINT#1,,"RIGHT":PRINT#1:CLOSE 1\nRUN\n',
+    '10 OPEN 1,3:CMD 1,TAB(12);"TEST":PRINT#1:CLOSE 1\nRUN\n',
+    '10 PRINT#1,TAB(4);"UNOPENED"\nRUN\n',
     '10 PRINT 1/0\nRUN\n',
     '10 PRINT 1E40\nRUN\n',
     '10 PRINT (-2)^.5\nRUN\n',

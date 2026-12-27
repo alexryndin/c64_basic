@@ -6,7 +6,7 @@ plsv lda #0
     jsr defaultdev
     jsr paoc20
     jsr paoc15
-    ; GETBYT ends in CHRGET, which leaves Y zero: the command for SETLFS.
+    ; QINT clears Y and CHRGOT preserves it: GETBYT returns Y=0 for SETLFS.
     jsr optional
     stx andmsk
     jsr $ffba

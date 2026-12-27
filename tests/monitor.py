@@ -40,16 +40,20 @@ class Machine:
     only grow, so `delete` starts them from scratch each time:
 
         #1            RND(0), four bytes in the FAC
-        #2...         the other random sources, one byte in A
+        #2...         other input sources, one or more registers
         last          the next stop: an address or a BASIC line
     """
 
     def __init__(self, rom="", disk=None, keybuf="", log="build/monitor.log", limit=None,
-                 strict=True):
+                 strict=True, registers=None):
         self.rom = rom
+        # Sources whose value spans several registers (e.g. RDTIM's A/X/Y);
+        # the others are recorded from A alone.
+        self.registers = registers or {}
         self.strict = strict       # fail when the recorded inputs do not suffice
         self.rnd = cia_sample(rom)
-        self.sources = {}                      # name -> instruction after a random byte read
+        self.sources = {}                      # name -> instruction after an input read
+        self.conditions = {}                   # name -> optional VICE breakpoint condition
         self.samples = {}                      # name -> recorded values of the stock run
         self.replay = None                     # name -> iterator of recorded values
         self.traces = []                       # extra "trace" checkpoints kept across arm()
@@ -159,8 +163,8 @@ class Machine:
     def sample(self, name, address, out):
         """Record a random input at `address`, or feed the recorded one.
 
-        After RND(0) the FAC holds the four timer bytes; after any other
-        source the byte is in A. Writing the values back is a no-op on stock."""
+        RND(0) has the four CIA timer bytes in the FAC. Other sources
+        leave their input in A or the configured registers."""
         stream = self.replay.get(name, iter(())) if self.replay is not None else None
         if name == "rnd":
             for _ in range(5):
@@ -172,7 +176,9 @@ class Machine:
                 raise RuntimeError("could not read the FAC at RND(0): " + repr(text[-200:]))
             current = found[0].strip()
         else:
-            current = "%02x" % int(re.search(r" A:([0-9A-F]{2})", out)[1], 16)
+            registers = self.registers.get(name, ("a",))
+            current = tuple(re.search(rf" {reg.upper()}:([0-9A-F]{{2}})", out)[1]
+                            for reg in registers)
         if stream is not None:
             try:
                 current = next(stream)
@@ -188,7 +194,12 @@ class Machine:
         if name == "rnd":
             self.cmd("> 0062 " + current)
         else:
-            self.cmd(f"r a = ${current}")
+            self.cmd("\n".join(f"r {reg} = ${value}" for reg, value in zip(registers, current)))
+
+    def check_replay(self):
+        for name, stream in (self.replay or {}).items():
+            if stream is not None:
+                assert next(stream, None) is None, f"unused inputs from {name}"
 
     def memory(self, start, stop):
         text = self.cmd(f"m {start:04x} {stop:04x}", record=False)
@@ -214,13 +225,27 @@ class Machine:
             time.sleep(0.05)
         raise IOError(f"{path} was not written completely")
 
+    def screen_snapshot(self, path, text):
+        """Check a game screen, including colour RAM, not the RAM under I/O."""
+        from games import display
+
+        self.cmd("bank io")
+        try:
+            ram = self.dump(path)
+        finally:
+            self.cmd("bank ram")
+        assert text in display(ram), (text, display(ram))
+        return ram[1024:2024], bytes(c & 15 for c in ram[0xd800:0xdbe8] + ram[0xd020:0xd022])
+
     def arm(self, address=None, lines=None, skip=0, idle=False, addresses=()):
         """Make the next stop an address, the start of one of the BASIC `lines`
         or the first of several `addresses`.
 
         `idle` marks the time until this stop as waiting for the player."""
         commands = ["delete", "break " + self.rnd_hex()]
-        commands += [f"break {where:04x}" for where in self.sources.values()]
+        for name, where in self.sources.items():
+            condition = f" if {self.conditions[name]}" if name in self.conditions else ""
+            commands.append(f"break {where:04x}{condition}")
         if lines:
             for number in lines:
                 commands.append(f"break {address:04x} if (@ram:$39 == ${number & 255:02x}) "

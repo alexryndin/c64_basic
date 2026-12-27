@@ -2,6 +2,7 @@
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 root = Path.cwd()
 out = root / "build/native"
@@ -11,7 +12,7 @@ src = root / "src/native"
 out.mkdir(parents=True, exist_ok=True)
 
 
-def sources(part):
+def sources(part, trial=False):
     """Replace half-open label ranges; keep the dependency checkout pristine."""
     directory = rom / part
     text = re.sub(r'^\.include "(.+?)"', lambda m: (directory / m[1]).read_text(),
@@ -29,14 +30,36 @@ def sources(part):
         text = text[:start] + code + "\n" + text[end:]
         last = start
     if part == "basic":
-        text = place_basic(basic(text))
-        text += '\nNATIVE = 1\n.include "assembler.s"\n'
+        text = place_basic(basic(text), trial)
+        if trial:
+            # Parked blocks need not keep their tables inside one page.
+            text = re.sub(r"^[ \t]*\.assert >.*\n", "", text, flags=re.M)
+        text += '\n;@@ASSEMBLER\nNATIVE = 1\n.include "assembler.s"\n'
     else:
         text = kernal(text)
     (out / f"{part}.s").write_text(text)
-    subprocess.run([bin_dir / "ca65", "-g", "-I", src, "-I", root / "build",
-                    "-I", root / "src", "--bin-include-dir", root / "build", f"{part}.s",
-                    "-l", f"{part}.lst"], cwd=out, check=True)
+    result = subprocess.run([bin_dir / "ca65", "-g", "-I", src, "-I", root / "build",
+                             "-I", root / "src", "--bin-include-dir", root / "build",
+                             f"{part}.s", "-l", f"{part}.lst"], cwd=out,
+                            capture_output=True, text=True)
+    errors = [line for line in result.stderr.splitlines() if "Error" in line]
+    if errors and trial and all("Range error" in e for e in errors):
+        # In the bare skeleton a branch may span a block that the plan moves
+        # away. Keep its bytes as a placeholder: the size is what is measured.
+        lines = (out / f"{part}.s").read_text().splitlines(keepends=True)
+        for error in errors:
+            number = int(re.search(r"\((\d+)\)", error)[1])
+            indent, label, mnemonic, target = re.match(
+                r"(\s*)(\w+\s+)?(b\w\w)\s+(\w+)", lines[number - 1]).groups()
+            lines[number - 1] = f"{indent}{label or ''}.byt $00,$00 ;@@R {mnemonic} {target}\n"
+        (out / f"{part}.s").write_text("".join(lines))
+        result = subprocess.run([bin_dir / "ca65", "-g", "-I", src, "-I", root / "build",
+                                 "-I", root / "src", "--bin-include-dir", root / "build",
+                                 f"{part}.s", "-l", f"{part}.lst"], cwd=out,
+                                capture_output=True, text=True)
+        errors = [line for line in result.stderr.splitlines() if "Error" in line]
+    if errors:
+        raise RuntimeError(result.stderr[-2000:])
 
 
 def layout(areas):
@@ -46,7 +69,7 @@ def layout(areas):
     segments = "SEGMENTS {" + config.split("SEGMENTS {")[1].split("LOBASIC:")[0]
     for start, stop, names in areas:
         area = f"R{start:04X}"
-        bank = "basic" if start < 0xc000 else "kernal"
+        bank = "scratch" if start < 0xa000 else "basic" if start < 0xc000 else "kernal"
         memory += (f'{area}: start=${start:04x}, size=${stop-start:04x}, '
                    f'fill=yes, fillval=$aa, file="{bank}.bin";\n')
         for name in names.split():
@@ -59,10 +82,18 @@ def link(areas):
     subprocess.run([bin_dir / "ld65", "-C", "native.cfg", "-o", "rom.bin",
                     "basic.o", "kernal.o", "-Ln", "rom.lbl", "-m", "rom.map"],
                    cwd=out, check=True)
-    sizes = {m[1]: int(m[2], 16) for m in re.finditer(
-        r"^(\w+) +[0-9A-F]{6} +[0-9A-F]{6} +([0-9A-F]{6}) ",
-        (out / "rom.map").read_text(), re.M)}
-    return sizes
+    # Segment list: name -> (size, end)
+    return {m[1]: (int(m[3], 16), int(m[2], 16))
+            for m in re.finditer(r"^(\w+) +[0-9A-F]{6} +([0-9A-F]{6}) +([0-9A-F]{6}) ",
+                                 (out / "rom.map").read_text(), re.M)}
+
+
+def read_labels(path):
+    found = {}
+    for line in path.read_text().splitlines():
+        _, addr, label = line.split()
+        found.setdefault(label[1:], []).append(int(addr, 16))
+    return found
 
 
 def rewrite(text, *rules):
@@ -91,14 +122,23 @@ def basic(text):
          "getfor jsr getdest|nextloop jsr fndfor"),
         ("next bne getfor|ldy #0|beq stxfor",
          "getdest jsr ptrget|sta forpnt|sty forpnt+1|rts|next bne getfor|lda #0|sta forpnt+1|beq nextloop"),
+        # NEXT: FNDFOR's matching CMP sets carry. Both fields fit in page
+        # one. Point INDEX2 at the limit, then back up six bytes to the
+        # step using the clear carry from ADC.
+        ("havfor txs|txa|clc|adc #4|pha|adc #5+addprc|sta index2|pla",
+         "havfor txs|txa|adc #8+addprc|sta index2|sbc #4+addprc"),
+        # MOVFM preserves the stack index. ASC has X=0 from LEN1.
+        ("jsr movfm|tsx|lda addprc+264,x", "jsr movfm|lda addprc+264,x"),
+        ("asc jsr len1|beq gofuc|ldy #0|lda (index1),y", "asc jsr len1|beq gofuc|lda (index1,x)"),
+        ("iodone lda channl", "iodone"),
         ("neval lda #0|sta valtyp", "neval ldx #0|stx valtyp"),
+        ("eval2 jsr isletc|bcc *+5|jmp isvar", "eval2 jsr isletc|bcs isvar"),
         ("ora #128|sta subflg|jsr ptrgt2", "tax|ora #128|sta subflg|sta varnam|txa|jsr ptrgt2"),
         ("inloop jsr getdest|lda txtptr|ldy txtptr+1|sta vartxt|sty vartxt+1|ldx inpptr|ldy inpptr+1|stx txtptr|sty txtptr+1|jsr chrgot",
          "inloop jsr getdest|jsr swapinput"),
-        ("sta buf-5,y|lda buf-5,y|beq crdone", "sta buf-5,y|cmp #0|beq crdone"),
+        ("sta buf-5,y|lda buf-5,y|beq crdone|sec", "sta buf-5,y|cmp #0|beq crdone"),
         ("lda #$ff|sta valtyp|bne turnon", "dec valtyp|bne turnon"),
         ("sec|ora subflg|sbc #40", "ora subflg|cmp #40"),
-        ("ldx #errtm|errgo4 jmp error", "ldx #errtm|bne errgo5"),
         ("jsr chrgot|tax|cpx #datatk|bne datlop|jmp datbk1",
          "jsr chrgot|cmp #datatk|bne datlop|beq datbk1"),
         ("jsr frestr|ldx index1|ldy index1+1|jmp $ffbd", "jsr frestr|jmp $ffbd"),
@@ -117,10 +157,9 @@ def basic(text):
         ("jsr round|jsr ayint|ldy #0|lda facmo", "jsr round|jsr ayint|lda facmo"),
         ("cpx #$80|beq fout37|bcs fout7", "cpx #$81|bcs fout7"),
         ("bne getagn|jsr datan|jmp addon", "bne getagn|beq nodata"),
-        ("jsr chrgot|cmp #44", "jsr iscomma"),
+        ("txs|jsr chrgot|cmp #44", "txs|jsr iscomma"),
         ("snerr ldx #errsn", "iscomma jsr chrgot|cmp #44|rts|snerr ldx #errsn"),
         ("lda #$b2|jsr synchr", "jsr equal"),
-        ("chkcls lda #41", "chkcls lda #41|.byte $2c|equal lda #$b2"),
         ("ldx txtptr|bne frmev1|dec txtptr+1|frmev1 dec txtptr", "jsr backchar"),
         ("ldx txtptr|bne finre2|dec txtptr+1|finre2 dec txtptr",
          "jsr backchar"),
@@ -144,11 +183,56 @@ def basic(text):
         ("negop lda facexp|beq negrts|jsr flipsign", "negop lda facexp|beq negrts|flipsign lda facsgn|eor #$ff|sta facsgn"),
         # MOV1F and MOVFM leave Y zero. Keep EXP's JSR MLDEXP intact:
         # on underflow ZEREMV discards its caller's return address.
-        ("tan jsr mov1f|lda #0|sta tansgn", "tan jsr mov1f|sty tansgn"),
         ("jsr movfm|lda #0|sta facsgn", "jsr movfm|sty facsgn"),
         ("ldx #<tempf3|ldy #>tempf3|jsr movmf", "jsr mov3f"),
         ("ldx #<tempf3|ldy #>tempf3|jsr gmovmf", "jsr mov3f"),
-        ("mov2f ldx #tempf2", "mov3f ldx #tempf3|.byte $2c|mov2f ldx #tempf2"),
+        ("mov1f ldx #tempf1|ldy #0", "mov1f ldx #tempf1|movtemp ldy #0"),
+        ("movmf jsr round|stx index1", "movmf jsr round|storefac stx index1"),
+        ("givayf ldx #0|stx valtyp|sta facho", "givayf ldx #0|stx valtyp|intfac sta facho"),
+        ("notop jsr ayint", "equal lda #$b2|bne synchr|notop jsr ayint"),
+        # Both CAT and LEFT$/MID$/RIGHT$ free the descriptor in DSCPNT.
+        ("lda dscpnt|ldy dscpnt+1|jsr fretmp", "jsr freedesc"),
+        ("movins ldy #0", "freedesc lda dscpnt|ldy dscpnt+1|jmp fretmp|movins ldy #0"),
+        ("bne bserr|jmp getdef", "bne bserr|beq getdef"),
+        # REASON (first dimension) and UMULT (later ones) both clear
+        # carry. The subscript check also enters INLPN1 via BCC.
+        ("bvc notdim|pla|clc|adc #1", "bvc notdim|pla|adc #1"),
+        ("inlpn1 lda curtol+1|ora curtol|clc", "inlpn1 lda curtol+1|ora curtol"),
+        # A positive decimal position starts directly with a digit.
+        ("stx deccnt|txa|beq fout39|bpl fout8", "stx deccnt|dex|bpl fout8|inx"),
+        # Bias the exponent by 128. $ff is the exceptional case.
+        ("lda integr|clc|adc #$81|beq gomldv|sec|sbc #1",
+         "lda integr|eor #$80|cmp #$ff|beq gomldv"),
+        # TAN clears TANSGN and SIN changes it at most once per call (COSC
+        # enters behind that code). MOV1F leaves Y zero.
+        ("lda tansgn|eor #$ff|sta tansgn", "dec tansgn"),
+        ("tan jsr mov1f|lda #0|sta tansgn", "tan jsr mov1f|sty tansgn"),
+        # Both MOVMF and the last iteration of POLY leave Y zero.
+        ("jsr mov3f|lda #<tempf1|ldy #>tempf1|jsr movfm",
+         "jsr mov3f|lda #<tempf1|jsr movfm"),
+        ("jsr poly|lda #0|sta arisgn", "jsr poly|sty arisgn"),
+        # FCOMP returns zero in A on equality, already a positive sign
+        # for MOVFA1 when raising a negative base to an integer power.
+        ("jsr fcomp|bne fpwr1|tya|ldy integr", "jsr fcomp|bne fpwr1|ldy integr"),
+        # Move the prologue of TAN while keeping its tail at $E2D0.
+        ("sty facsgn|lda tansgn|jsr cosc", "sty facsgn|jmp tantail|tantail lda tansgn|jsr cosc"),
+        # Keep CHRGET's second SEC: without it SBC #$D0 borrows for every
+        # character below '0', and the zero terminator would come back as
+        # $FF with carry clear, as if it were a digit.
+        # CRFIN's complement of A is discarded.
+        ("crfin eor #255", "crfin"),
+        # After END or STOP in direct mode the stock ROM reaches the error
+        # vector with A = $81, the low byte of BREAK's address. Hi-Res BASIC
+        # hooks that vector and keeps its bitmap only for this value; any
+        # other one means an error that must switch the screen back.
+        ("gordy jmp ready", "gordy lda #$81|jmp ready"),
+        # ATN keeps the exponent comparison for after the polynomial: the
+        # pushed flags carry it, and the popped value was not used.
+        ("atn1 lda facexp|pha|cmp #$81|bcc atn2", "atn1 lda facexp|cmp #$81|php|bcc atn2"),
+        ("jsr polyx|pla|cmp #$81|bcc atn3", "jsr polyx|plp|bcc atn3"),
+        # The BASIC-BOSS runtime enters the TI$ parser right behind the
+        # string descriptor check, with the length in A.
+        ("jsr frefac|cmp #6|bne fcerr2", "jsr frefac|tistring cmp #6|bne fcerr2"),
         # Reuse constants already present at the end of polynomials.
         ("fone .byt $81,$00,$00,$00,$00", "fone = expcon+36"),
         ("twopi .byt $83,$49,$0f,$da,$a2", "twopi = sincon+26"),
@@ -165,48 +249,184 @@ def basic(text):
          "ldx #3|: lda conversions,x|sta adray1,x|dex|bpl :-"),
         ("initv ldx #initv-bvtrs-1", ".byte 0,0,0,0,$4c|.word fcerr|initv ldx #initv-bvtrs-1"),
         ("sta jmper|sta usrpok", "sta jmper"),
-        ("chke0 .byt $00", "conversions .word flpint,givayf|chke0 .byt $00"),
-        ("jsr ppach|bcs erexit|rts", "pha|jsr $ffc9|tax|pla|bcc :+|txa|bcs erexit|: rts"),
+        ("chke0 .byt $00", 'conversions .word flpint,givayf|checkseg:|.pushseg|.segment "CHECKSUM"|chke0 .byt $00|.popseg'),
+        ("bpl initv1|rts", "bpl initv1|vecrts rts"),
+        ("errdir ldx curlin+1|inx|bne dimrts", "errdir ldx curlin+1|inx|bne vecrts"),
+        # Only CMD calls COOUT and ignores A and X afterwards. CHKOUT
+        # already returns the status in A with carry set.
+        ("jsr ppach|bcs erexit|rts", "jsr $ffc9|bcs erexit|rts"),
         ("ppach pha|jsr $ffc9|tax|pla|bcc ppach0|txa|ppach0 rts", ""),
+        # REASON always returns at once when INITMS runs (TXTTAB is below
+        # FRETOP); the pair of registers is overwritten right afterwards.
+        ("initms lda txttab|ldy txttab+1|jsr reason", "initms"),
         ("ldx #5|lda varnam|bpl notfl1|dex|notfl1 lda varnam+1|bpl stoml1|dex|dex",
          "jsr itemsize"),
     )
 
 
-def place_basic(text):
-    """Fill the gaps before legacy entry points with independent routines.
+# Independent routines and constants: half-open label ranges of the rewritten
+# source that are entered through JSR/JMP only and leave through RTS/JMP.
+BLOCKS = {
+    "restor": ("restor", "iscntc"), "nmil": ("nmil", "inprt"), "itemsize": ("itemsize", "notfdd"),
+    "getdest": ("getdest", "next"), "cat": ("cat", "freedesc"), "cksma0": ("cksma0", "sqr"),
+    "setend": ("setend", "fndlin"), "shiftr": ("shiftr", "fone"), "swapinput": ("swapinput", "read"),
+    "sqr05": ("sqr05", "sqr20"), "logcn2": ("logcn2", "sqr05"), "fr4": ("fr4", "sincon"),
+    "conversions": ("conversions", "checkseg"), "accum16": ("accum16", "let"),
+    "bvtrs": ("bvtrs", "conversions"), "backchar": ("backchar", "frmevl"),
+    "log2": ("log2", "log"), "inputchan": ("inputchan", "get"), "pi2": ("pi2", "twopi"),
+    "n32768": ("n32768", "weights"), "fmaptr": ("fmaptr", "flpint"), "exignt": ("exignt", "tryagn"),
+    "negfac": ("negfac", "incfac"), "raddc": ("raddc", "rnd"),
+    "rmulc": ("rmulc", "raddc"), "mov3f": ("mov3f", "movfm"),
+    "freedesc": ("freedesc", "movins"),
+    "weights": ("weights", "cksma0"), "iscomma": ("iscomma", "snerr"), "n0999": ("n0999", "n9999"),
+    "words": ("words", "fremes"), "fndfor": ("fndfor", "bltu"), "tryagn": ("tryagn", "getdest"),
+    "sqr20": ("sqr20", "neghlf"), "neghlf": ("neghlf", "log2"), "n9999": ("n9999", "nmil"),
+    "incfac": ("incfac", "overr"), "tanpro": ("tan", "tantail"),
+}
 
-    Keep the interpreter in a single ca65 segment for relative branches.
-    All half-open ranges refer to the same, already rewritten source.
+# Segments of the inline assembler (src/inline.s), placed like blocks.
+SEGMENTS = {"ENCODE", "LOOKUP", "ADDRESS", "ASM", "OPERAND", "IDENTIFIER",
+            "OP_letter0"}
+
+# The plan: blocks, reservations and assembler segments in front of stock
+# entry points, so that every routine lands on its V2 address. An integer
+# reserves bytes. Wherever an assembler segment is listed, BASIC continues in
+# a new ca65 segment after it. The "$tail" slot follows the last KERNAL patch.
+# `python3 tools/native.py --measure` prints the room of every slot and
+# `--pack` re-solves the assignment with OR-Tools.
+slots = {
+    "bltu": ["log2", "ENCODE"],
+    "list": ["itemsize"],
+    "ngone": ["rmulc", "restor"],
+    "let": ["fndfor"],
+    "printn": ["weights"],
+    "cmd": [2],
+    "strout": ["n9999"],
+    "outspc": ["getdest"],
+    "frmnum": ["freedesc", "OPERAND"],
+    "eval": ["exignt"],
+    "qdot": [3],
+    "notop": [2],
+    "orop": ["swapinput", "raddc"],
+    "ptrget": ["sqr05", 1],
+    "flpint": ["fr4", "pi2", "OP_letter0"],
+    "fre": ["bvtrs"],
+    "frestr": ["n32768", "ADDRESS"],
+    "gtbytc": ["backchar"],
+    "fsub": ["cksma0"],
+    "fadd": ["inputchan"],
+    "log": ["ASM"],
+    "conupk": [3],
+    "fdiv": ["fmaptr"],
+    "movfm": ["mov3f", "tryagn", "sqr20"],
+    "qint": ["nmil", 2],
+    "int": ["logcn2"],
+    "inprt": ["n0999", "words"],
+    "sqr": ["cat", "setend", "shiftr"],
+    "fpwrt1": ["neghlf"],
+    "rnd": ["tanpro", "conversions"],
+    "cos": ["negfac", 1],
+    "tantail": ["IDENTIFIER", 2],
+    "atn": ["incfac"],
+    "panic": ["iscomma"],
+    "$tail": ["accum16", "LOOKUP"],
+}
+TAIL_SLOT = "$tail"
+# A block that only works in one slot: ERRDIR reaches the RTS inside the
+# vector table with a relative branch; RESTOR left of NGONE keeps NEWSTT's
+# branch to ENDCON in range while the room in front of NGONE is filled.
+FIXED = {"bvtrs": "fre", "restor": "ngone"}
+# The stock entry point that a slot's room is measured to, when the native
+# routine in front of it has another length than in V2.
+# The TI$ parser is entered by the BASIC-BOSS runtime at $A9E3, behind
+# the string descriptor check of LET. The two slots before PRINT# and
+# CMD leave PRINT at $AAA0.
+# LIST with an upper bound falls through to LSTEND; odd powers of a
+# negative number fall through to NEGOP. Insert only before the branch
+# targets LIST and FPWRT1, never on either fall-through path.
+PIN_OF = {"bltu": "bltuc", "list": "lstend", "let": "tistring", "cmd": "print",
+          "fpwrt1": "negop", "panic": "ready"}
+
+
+# V2 addresses called by published machine code: the reproducers in
+# tests/corpus, the MOSpeed and BASIC-BOSS runtimes and the KERNAL.
+PINNED = dict(
+    usrloc=0xa058, bltuc=0xa3bf, getstk=0xa3fb, reason=0xa408, error=0xa437, nerrox=0xa43a,
+    errfin=0xa469, readyx=0xa474, main=0xa480, nmain=0xa483, fini=0xa52a, lnkprg=0xa533,
+    inlin=0xa560, crunch=0xa579, ncrnch=0xa57c, mustcr=0xa5ac, reser=0xa5b6, rescon=0xa5b8,
+    getbpt=0xa5c7, stuffh=0xa5c9, nthis1=0xa5f9, crdone=0xa609, fndlin=0xa613, runc=0xa659,
+    lstend=0xa6bb, nqplop=0xa71a, newstt=0xa7ae, ngone=0xa7e4, tistring=0xa9e3, printn=0xaa80,
+    print=0xaaa0, strout=0xab1e,
+    strprt=0xab21,
+    outspc=0xab3b, outdo=0xab47, frmnum=0xad8a, frmevl=0xad9e, eval=0xae83, neval=0xae86, qdot=0xaead,
+    chkcls=0xaef7, chkopn=0xaefa, chkcom=0xaefd, synchr=0xaeff, snerr=0xaf08, readclock=0xaf7b,
+    floatclock=0xaf7e, gettim=0xaf84, packclock=0xaf87, orop=0xafe6, andop=0xafe9,
+    ptrget=0xb08b, flpint=0xb1aa, ayint=0xb1bf, fcerr=0xb248, fre=0xb37d, givayf=0xb391,
+    intfac=0xb395, sngflt=0xb3a2, frestr=0xb6a3,
+    gtbytc=0xb79b, getbyt=0xb79e, val=0xb7ad, getnum=0xb7eb, getadr=0xb7f7, peek=0xb80d,
+    poke=0xb824, fsub=0xb850, fsubt=0xb853, fadd=0xb867, faddt=0xb86a, log=0xb9ea, fmult=0xba28,
+    fmultt=0xba2b, multiply=0xba30, conupk=0xba8c, fdiv=0xbb0f, fdivt=0xbb12, movfm=0xbba2,
+    mov2f=0xbbc7, mov1f=0xbbca, movtemp=0xbbcc, movvf=0xbbd0, movmf=0xbbd4, storefac=0xbbd7,
+    movfa=0xbbfc,
+    movaf=0xbc0c, round=0xbc1b,
+    sign=0xbc2b, sgn=0xbc39, float=0xbc3c, floatc=0xbc49, floatb=0xbc4f, abs=0xbc58,
+    fcomp=0xbc5b, qint=0xbc9b, int=0xbccc, fin=0xbcf3, inprt=0xbdc2, linprt=0xbdcd, fout=0xbddd,
+    foutc=0xbddf, sqr=0xbf71, fpwrt=0xbf7b, negop=0xbfb4, exp=0xbfed, rnd=0xe097,
+    cos=0xe264, sin=0xe26b, tantail=0xe2d0, atn=0xe30e, ready=0xe386, nerror=0xe38b,
+    init=0xe394, clrln=0xe9ff)
+
+
+def place_basic(text, trial=False):
+    """Move independent blocks into the slots in front of stock entry points.
+
+    All ranges refer to the same, already rewritten source. A trial run
+    instead parks every block behind the skeleton of its own ROM area (same
+    ca65 segment, so references still resolve) and parks the segments of the
+    inline assembler at the very end. One link then gives the size of each
+    block, the natural position of every routine and the room of every slot.
     """
-    slots = {
-        # BLTUC: charset copy routines pass LOWTR, HIGHTR and HIGHDS.
-        "bltu": [("poke", "fnwait"), ("sign", "fin"), ("n32768", "weights")],
-        # NEWSTT and NGONE: extensions that hook the $0308 vector.
-        "ngone": [("restor", "iscntc"), ("nmil", "inprt")],
-        # SYNCHR, CHKCOM and SNERR: argument parsing.
-        "let": [("log2", "log"), ("movaf", "sign"), ("cksma0", "sqr")],
-        "eval": [("iscomma", "snerr")],
-        # FCERR and GTBYTC: range checking and byte arguments.
-        "ptrget": [("mov3f", "movfa"), ("inprt", "fout")],
-        "chrd": [("conupk", "muldiv"), ("movfm", "mov3f")],
-        # Keep the inner multiplication loop on one page.
-        "muldiv": [("shiftr", "fone")],
-    }
     labels = {m[1]: m.start() for m in re.finditer(r"^(\w+)\b", text, re.M)}
-    edits = []
-    for dest, ranges in slots.items():
-        blocks = []
-        for start, stop in ranges:
+    edits, resumed = [], 0
+
+    def emit(items):
+        nonlocal resumed
+        blocks = [f'\n    .res {item}, $aa\n' for item in items if isinstance(item, int)]
+        for item in items:
+            if item in BLOCKS:
+                start, stop = BLOCKS[item]
+                lo, hi = labels[start], labels[stop]
+                blocks.append(text[lo:hi])
+                edits.append((lo, hi, 1, ""))
+        blocks += [f'\n    .segment "{item}"\n' for item in items if item in SEGMENTS]
+        return "".join(blocks)
+
+    if trial:
+        split = text.index('.segment "HIBASIC"')
+        parked = [[], []]
+        for item, (start, stop) in BLOCKS.items():
             lo, hi = labels[start], labels[stop]
-            blocks.append(text[lo:hi])
-            edits.append((lo, hi, ""))
-        edits.append((labels[dest], labels[dest], "".join(blocks)))
+            parked[lo > split].append(f"\n;@@B {item}\n" + text[lo:hi] + f"\n;@@E {item}\n")
+            edits.append((lo, hi, 1, ""))
+        edits.append((split, split, 1, "\nparkedlow:\n" + "".join(parked[0])))
+        tail = "\nparked:\n" + "".join(parked[1]) + "".join(
+            f'\n    .segment "{item}"\n' for item in sorted(SEGMENTS))
+    else:
+        for slot, items in slots.items():
+            if slot != TAIL_SLOT:
+                blocks = emit(items)
+                if any(item in SEGMENTS for item in items):
+                    resumed += 1
+                    blocks += f'\n    .segment "S{resumed}"\n'
+                edits.append((labels[slot], labels[slot], 1, blocks))
+        tail = emit(slots[TAIL_SLOT]) if slots.get(TAIL_SLOT) else ""
     last = len(text)
-    for lo, hi, code in sorted(edits, reverse=True):
+    for lo, hi, _, code in sorted(edits, reverse=True):
         assert lo <= hi <= last
         text = text[:lo] + code + text[hi:]
         last = lo
+    if tail:
+        # KPATCH (from the KERNAL sources) precedes this part of the area.
+        text += '\n;@@TAIL\n' + tail
     return text
 
 
@@ -229,20 +449,44 @@ def kernal(text):
     )
 
 
+def skeleton_segments():
+    """Ordered top-level ca65 segments of the generated BASIC source,
+    split before the KERNAL part (HIBASIC) and before the assembler.
+    KPATCH, which comes from the KERNAL sources, is inserted at its marker."""
+    low, high, depth, current, started, in_high = [], [], 0, None, False, False
+    for line in (out / "basic.s").read_text().splitlines():
+        if ";@@ASSEMBLER" in line:
+            break
+        if ";@@TAIL" in line:
+            high.append("KPATCH")
+            continue
+        code = line.split(";")[0]
+        if ".pushseg" in code:
+            depth += 1
+        elif ".popseg" in code:
+            depth -= 1
+        elif match := re.search(r'\.segment\s+"(\w+)"', code):
+            if depth == 0 and match[1] != current:
+                current = match[1]
+                started |= current == "LOBASIC"
+                in_high |= current == "HIBASIC"
+                if started:
+                    (high if in_high else low).append(current)
+    return low, high
+
+
 # These boundaries keep the keyboard, IEC, RS-232 and tape IRQ code at
 # stock addresses. Each area is bounded independently by ld65.
 # The editor starts at the stock $E500: programs enter its internals through
 # SYS (58629 SCREEN, 58692 clear screen, 58726 home, 58732 set cursor).
-areas = [
-    (0xa000, 0xc000, "LOBASIC LOGCOEF ASM"),
-    (0xe000, 0xe500, "HIBASIC KPATCH OP_letter0 ASMTAIL"),
+kernal_areas = [
     (0xe500, 0xe9ff, "EDITOR OP_letter1 WEIGHTSLO"),
     (0xe9ff, 0xea31, "CLEARLINE ERRMSG WEIGHTSMID TEN"),
     (0xea31, 0xed09, "KEYBOARD SHORTMSG SPECIAL OP_patterns"),
     (0xed09, 0xeebb, "SERIAL"),
     (0xeebb, 0xf69b, "RS232 MESSAGES CHANNEL INMSG OP_bases KEYS OP_offsets"),
     (0xf69b, 0xf72c, "TIME ERROR"),
-    (0xf72c, 0xf8e2, "TAPE RADICES ABSVAL"),
+    (0xf72c, 0xf8e2, "TAPE RADICES CHECKSUM"),
     (0xf8e2, 0xfce2, "TAPEIRQ"),
     (0xfce2, 0xfe43, "INIT"),
     (0xfe43, 0xff80, "RS232NMI IRQFILE"),
@@ -250,24 +494,275 @@ areas = [
 ]
 
 
+def basic_areas():
+    """The two BASIC ROM areas: their segments in order of emission."""
+    low, high = skeleton_segments()
+    return [(0xa000, 0xc000, " ".join(low)), (0xe000, 0xe500, " ".join(high))]
+
+
+def listing_lines():
+    """Code lines of the trial listing up to the assembler: the ca65
+    segment, the offset, the source without byte columns and the line."""
+    stack, segment = [], None
+    for line in (out / "basic.lst").read_text().splitlines():
+        if ";@@ASSEMBLER" in line:
+            break
+        match = re.match(r"\s*([0-9A-F]{6})r +\d +(.*)$", line)
+        if not match:
+            continue
+        offset, code = int(match[1], 16), match[2]
+        if ".pushseg" in code:
+            stack.append(segment)
+        elif ".popseg" in code:
+            segment = stack.pop()
+        elif match := re.search(r'\.segment\s+"(\w+)"', code):
+            segment = match[1]
+        # The source follows up to six byte columns.
+        source = code.strip()
+        for _ in range(6):
+            if re.match(r"^(?:[0-9A-F]{2}|rr)\s", source):
+                source = source[3:].lstrip()
+        yield segment, offset, source, line
+
+
+def listing():
+    """Labels and relative branches of the trial listing, with the ca65
+    segment and offset of each. Placeholders stand for branches that only
+    the plan brings into range; they are returned separately with their
+    target."""
+    labels, branches, parked = {}, [], []
+    for segment, offset, source, line in listing_lines():
+        if match := re.match(r"(\w+)\b", source):
+            labels.setdefault(match[1], (segment, offset))
+        if match := re.match(r"(?:\w+\s+)?(?:b(?:cc|cs|eq|mi|ne|pl|vc|vs))\s+(\w+)\s*$", source):
+            branches.append((segment, offset, match[1]))
+        # Placeholders only lack range because their target block is
+        # parked; the plan keeps those targets within range (see FIXED).
+        elif match := re.search(r";@@R b\w\w (\w+)", line):
+            parked.append((segment, offset, match[1]))
+    return labels, branches, parked
+
+
+def branch_limits(labels, branches):
+    """Relative branches that cross a slot's insertion point.
+
+    Returns slot -> (a ca65 segment may start there, bytes that may be
+    inserted there). A branch across the boundary forbids a segment switch
+    and limits how much code may be inserted in front of the pin. The trial
+    has moved every block out of the way, so spans are natural.
+    """
+    limits = {}
+    for slot in slots:
+        if slot == TAIL_SLOT:
+            limits[slot] = True, 8192
+            continue
+        segment, at = labels[slot]
+        room = []
+        for branch, where, target in branches:
+            if target not in labels or branch != segment or labels[target][0] != segment:
+                continue
+            dest = labels[target][1]
+            # Insert before the label. The displacement is relative to the
+            # next instruction, with different limits in each direction.
+            if where < at <= dest:
+                room.append(127 - (dest - where - 2))
+            elif dest < at <= where:
+                room.append(128 + (dest - where - 2))
+        limits[slot] = not room, min(room, default=8192)
+    return limits
+
+
+def block_ranges():
+    """Every marked block of the trial listing: its ca65 segment and
+    half-open offset range. The markers are comment lines without bytes;
+    they take the segment and offset of the preceding code line."""
+    ranges, current, segment, stack = {}, 0, None, []
+    for line in (out / "basic.lst").read_text().splitlines():
+        if match := re.match(r"\s*([0-9A-F]{6})r", line):
+            current = int(match[1], 16)
+            if ".pushseg" in line:
+                stack.append(segment)
+            elif ".popseg" in line:
+                segment = stack.pop()
+            elif match := re.search(r'\.segment\s+"(\w+)"', line):
+                segment = match[1]
+        if match := re.search(r";@@B (\w+)", line):
+            ranges[match[1]] = [segment, current, None]
+        elif match := re.search(r";@@E (\w+)", line):
+            ranges[match[1]][2] = current
+    return ranges
+
+
+def block_sizes():
+    """Size of every marked block, from the assembler listing."""
+    return {item: hi - lo for item, (_, lo, hi) in block_ranges().items()}
+
+
+def capacities():
+    """Room in front of every slot, from a trial link of the bare skeleton.
+
+    Between two neighbouring pins the skeleton is at most as long as in V2;
+    the difference is the room that blocks and reservations fill up.
+    """
+    sources("basic", trial=True)
+    sources("kernal")
+    size = block_sizes()
+    areas = basic_areas()
+    segments = link([(start, 0xd000 if start == 0xa000 else 0xf000, names)
+                     for start, _, names in areas] + kernal_areas)
+    natural = {name: where[0] for name, where in read_labels(out / "rom.lbl").items()}
+    stock = {name: places[0] for name, places in read_labels(root / "build/rom.lbl").items()}
+    stock.update(PINNED)
+    for item in SEGMENTS:
+        if item in segments:
+            size[item] = segments[item][0]
+    layout, place = [], {}
+    for (start, _, names), stop in zip(areas, (0xc000, 0xe500)):
+        order = sorted((s for s in slots if s != TAIL_SLOT and s in natural
+                        and start <= natural[s] < stop), key=lambda s: natural[s])
+        layout.append((start, stop, order, natural["parkedlow" if stop == 0xc000 else "parked"]))
+    for start, stop, order, end in layout:
+        pins = sorted({PIN_OF.get(s, s) for s in order}
+                      | {s for s in PINNED if s in natural and start <= natural[s] < stop},
+                      key=lambda s: natural[s])
+        owner = {PIN_OF.get(s, s): s for s in order}
+        # Behind the last KERNAL patch, in front of the assembler tables.
+        chain = [(start, start)] + [(stock[s], natural[s]) for s in pins]
+        chain.append((stop - segments["KPATCH"][0], end) if stop == 0xe500 else (stop, end))
+        for i, pin in enumerate(pins + [TAIL_SLOT] * (stop == 0xe500)):
+            room = chain[i + 1][0] - chain[i][0] - chain[i + 1][1] + chain[i][1]
+            slot = owner.get(pin, pin)
+            if slot in slots:
+                place[slot] = room
+                print(f"{slot:9} room {room:5}")
+    return place, size, segments
+
+
+def reach(labels, parked, place):
+    """Blocks that end in a relative branch into the skeleton, and the
+    slots from where the stock target is within reach of the whole slot.
+
+    In the trial the block is parked far away, so the branch is a
+    placeholder. The target is a pinned label: wherever in the slot the
+    block lands, a two-byte branch must stay inside +127/-128 of it. The
+    slot's pin sits at its V2 address once the plan is applied."""
+    ranges, allowed = block_ranges(), {}
+    stock = {name: where[0] for name, where in read_labels(root / "build/rom.lbl").items()}
+    stock.update(PINNED)
+
+    def block_at(segment, offset):
+        return next((i for i, (seg, lo, hi) in ranges.items()
+                     if seg == segment and lo <= offset < hi), None)
+
+    for segment, where, target in parked:
+        if block_at(segment, where) is None or block_at(*labels[target]) is not None:
+            continue        # a branch into or out of a block: see FIXED
+        assert target in PINNED, ("pinned target expected", target)
+        base = 0xa000 if segment == "LOBASIC" else 0xe000
+        at = PINNED[target] - base
+        item = block_at(segment, where)
+        possible = set()
+        for slot in place:
+            if slot == TAIL_SLOT or labels[slot][0] != segment:
+                continue
+            pin = PIN_OF.get(slot, slot)
+            end = stock[pin] - base - (labels[pin][1] - labels[slot][1])
+            _, lo, hi = ranges[item]
+            first = end - place[slot] + (where - lo) + 2
+            last = end - (hi - where) + 2
+            if at - first <= 127 and at - last >= -128:
+                possible.add(slot)
+        allowed[item] = allowed.get(item, possible) & possible
+        assert allowed[item], ("nowhere within reach", item, target)
+    return allowed
+
+
+def pack():
+    """Re-solve which blocks and assembler segments go into which slot
+    (needs OR-Tools) and print the resulting plan."""
+    try:
+        from ortools.sat.python import cp_model
+    except ImportError:
+        sys.exit("python3 -m pip install --target build/solver ortools && "
+                 "PYTHONPATH=build/solver python3 tools/native.py --pack")
+    place, items, _ = capacities()
+    labels, branches, parked = listing()
+    limits = branch_limits(labels, branches)
+    for slot in place:
+        place[slot] = min(place[slot], limits[slot][1])
+    reach_ = reach(labels, parked, place)
+    for slot in place:
+        print(f"{slot:9} switch {'ok ' if limits[slot][0] else 'no '} room {place[slot]:4}")
+    print("room", sum(place.values()), "items", sum(items.values()))
+    model, x = cp_model.CpModel(), {}
+    for item, length in items.items():
+        for slot, cap in place.items():
+            if cap >= length and (item not in FIXED or FIXED[item] == slot) \
+                    and (item not in SEGMENTS or limits[slot][0]) \
+                    and (item not in reach_ or slot in reach_[item]):
+                x[item, slot] = model.NewBoolVar(f"{item}_{slot}")
+    for slot, cap in place.items():
+        model.Add(sum(items[i] * x[i, slot] for i in items if (i, slot) in x) <= cap)
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = 60
+    solver.parameters.num_search_workers = 8
+    for item in items:
+        model.AddExactlyOne(x[item, slot] for slot in place if (item, slot) in x)
+    status = solver.Solve(model)
+    if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        sys.exit(f"No complete placement: {solver.StatusName(status)}")
+    print(solver.StatusName(status), "placed", len(items), "items")
+    print("slots = {")
+    for slot in slots:
+        chosen = [i for i in items if (i, slot) in x and solver.Value(x[i, slot])]
+        chosen.sort(key=lambda i: (i in SEGMENTS, i in FIXED))   # chain last, then segments
+        pad = place[slot] - sum(items[i] for i in chosen)
+        plan = [repr(i) for i in chosen] + ([str(pad)] if pad > 0 else [])
+        print(f"    {slot!r}: [{', '.join(plan)}],")
+    print("}")
+
+
 def verify_calls(symbols):
-    legacy = dict(bltuc=0xa3bf, getstk=0xa3fb, reason=0xa408, error=0xa437,
-                  nerrox=0xa43a, errfin=0xa469, readyx=0xa474, main=0xa480,
-                  nmain=0xa483, fini=0xa52a, lnkprg=0xa533, inlin=0xa560,
-                  crunch=0xa579, ncrnch=0xa57c, newstt=0xa7ae, ngone=0xa7e4,
-                  chkcom=0xaefd, synchr=0xaeff, snerr=0xaf08, fcerr=0xb248,
-                  gtbytc=0xb79b, getbyt=0xb79e, clrln=0xe9ff)
-    for label, address in legacy.items():
+    for label, address in PINNED.items():
         assert symbols["." + label] == address, (label, hex(symbols["." + label]))
     assert symbols[".mltpl2"] >> 8 == symbols[".mulnext"] >> 8
+    # Callers also enter mid-routine or patch individual instructions.
+    # Compare those sites with the original ROM, including their operands.
+    stock = (root / "build/basic.bin").read_bytes()
+    native = (out / "basic.bin").read_bytes()
+    for lo, hi in (
+        (0xa5b3, 0xa5b6), (0xa5bc, 0xa5bf),  # Hi-Res BASIC keyword patches
+        (0xa5fa, 0xa5fd), (0xa5ff, 0xa602),
+        (0xa9e7, 0xa9ed),                    # MOSpeed: TI$ after length check
+        (0xab25, 0xab29),                    # print X bytes at INDEX
+        (0xaf7b, 0xaf92),                    # READCLOCK, FLOATCLOCK, PACKCLOCK
+        (0xb7b5, 0xb7dd),                    # VAL with length in A; extval patches $B7DA
+        (0xbb14, 0xbb17),                    # division after the zero check
+        (0xbba2, 0xbc1b),                    # MOVFM through MOVAF, including BEQ at $BBCE
+    ):
+        region = slice(lo - 0xa000, hi - 0xa000)
+        assert native[region] == stock[region], f"BASIC ${lo:04X}-${hi-1:04X}"
     # Two V2 shortcuts inspect only the low byte of a return address.
-    # All callers are in LOBASIC, which starts on a page boundary.
+    # ca65's offsets are relative to the current segment. Read its linked
+    # base from the map, including the temporary data segments in BASIC.
+    bases = {m[1]: int(m[2], 16) for m in re.finditer(
+        r"^(\w+) +([0-9A-F]{6}) +[0-9A-F]{6} +[0-9A-F]{6} ",
+        (out / "rom.map").read_text(), re.M)}
     listing = (out / "basic.lst").read_text()
     pattern = r"^([0-9A-F]{6})r +1 +20 rr rr .*\bjsr (pushf1?|ptrget|ptrgt[123])\b"
-    callers = re.findall(pattern, listing, re.M)
+    callers, stack = [], []
+    segment = None
+    for line in listing.splitlines():
+        if match := re.search(r'\.segment "(\w+)"', line):
+            segment = match[1]
+        elif ".pushseg" in line:
+            stack.append(segment)
+        elif ".popseg" in line:
+            segment = stack.pop()
+        elif match := re.match(pattern, line):
+            callers.append((bases[segment] + int(match[1], 16) + 2, match[2]))
     assert len(callers) == 7, callers
-    for offset, target in callers:
-        ret = 0xa000 + int(offset, 16) + 2
+    for ret, target in callers:
         if target.startswith("pushf"):
             assert ret & 255 != 255, "PUSHF cannot increment the return page"
         elif ret + 1 != symbols[".isvret"]:
@@ -325,13 +820,15 @@ def set_checksum(bank, offset):
 def build():
     sources("basic")
     sources("kernal")
-    sizes = link(areas)
+    areas = basic_areas() + kernal_areas
+    segments = link(areas)
     free = 0
     for start, stop, names in areas:
-        space = stop - start - sum(sizes[n] for n in names.split())
+        space = stop - start - sum(segments[n][0] for n in names.split())
         free += space
         print(f"${start:04X}: {space:4d} free  {names}")
-    required = sum(size for name, size in sizes.items() if name.startswith(("ASM", "OP_", "KEYS")))
+    required = sum(size for name, (size, _) in segments.items()
+                   if name in SEGMENTS or name.startswith(("OP_", "KEYS")))
     print(f"Inline assembler: {required} bytes, free after linking: {free} bytes")
     symbols = {name: int(addr, 16) for _, addr, name in
                (line.split() for line in (out / "rom.lbl").read_text().splitlines())}
@@ -342,4 +839,13 @@ def build():
 
 
 if __name__ == "__main__":
-    build()
+    # The oversized trial link must never replace a bootable ROM pair.
+    if "--measure" in sys.argv or "--pack" in sys.argv:
+        out = root / "build/native-trial"
+        out.mkdir(parents=True, exist_ok=True)
+    if "--measure" in sys.argv:
+        capacities()
+    elif "--pack" in sys.argv:
+        pack()
+    else:
+        build()

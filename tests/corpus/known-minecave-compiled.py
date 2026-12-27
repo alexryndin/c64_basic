@@ -2,91 +2,66 @@
 
 `minecave.prg` is the output of the BASIC-BOSS compiler: one BASIC line,
 `1988 SYS 2085 : REM BASIC-BOSS COMPILER`, followed by machine code that
-calls entry points of the BASIC ROM at their stock addresses. The stock pair
-plays the game. The native pair prints the intro wrongly and jams after the
-difficulty menu. The interpreted source is tested by minecave.py.
+calls entry points of the BASIC ROM at their stock addresses: MOVFM, GIVAYF,
+INTFAC $B395, READCLOCK $AF7B, FADD, FMULTT, FDIVT, ROUND, FLOAT, QINT, INT,
+FIN, NEGOP, RND and the TI$ parser at $A9E3 (entered behind the string
+descriptor check). The native pair keeps all of them in place, so the game
+runs the same way. Until $A9E3 was pinned, the native pair quit to READY.
+right after the cave was drawn. The interpreted source is tested by minecave.py.
 
-This is a reproducer of a known difference, not a test: it exits with 1
-while the two machines differ. Run it from the repository root with
-`python3 tests/corpus/known-minecave-compiled.py`.
+Run it from the repository root with
+`python3 tests/corpus/known-minecave-compiled.py`; it exits with 1 while the
+two machines differ.
 """
-import subprocess
 import sys
-from hashlib import sha256
 from pathlib import Path
-from urllib.request import urlopen
 
 sys.path.insert(0, "tests")
-sys.path.insert(0, "tests/corpus")
-from games import display  # noqa: E402
+import games  # noqa: E402
 from monitor import Machine  # noqa: E402
-from vice import workspace  # noqa: E402
 
-SOURCE = ("chaozznl/MineCave/db69ee90b20195e13fa3c39d11f0d1dff2c88214/minecave.prg",
-          "f793cc681b9cc5aa8ecac5bbbd3d781c8e2c93039452d36688e82d2c2e909d1a")
+NAME = "arcade-minecave-compiled.prg"
+games.SOURCES[NAME] = (
+    "chaozznl/MineCave/db69ee90b20195e13fa3c39d11f0d1dff2c88214/minecave.prg",
+    "f793cc681b9cc5aa8ecac5bbbd3d781c8e2c93039452d36688e82d2c2e909d1a")
 OUT = Path("build/known/minecave-compiled")
 
 
-def image():
-    source = Path(".deps/games/arcade-minecave-compiled.prg")
-    if not source.exists():
-        with urlopen("https://raw.githubusercontent.com/" + SOURCE[0], timeout=60) as response:
-            source.parent.mkdir(parents=True, exist_ok=True)
-            source.write_bytes(response.read())
-    assert sha256(source.read_bytes()).hexdigest() == SOURCE[1], "unexpected SHA-256"
-    disk = workspace / "minecave-compiled.d64"
-    subprocess.run(["c1541", "-format", "minecave,64", "d64", disk, "-write", source, "game"],
-                   check=True, stdout=subprocess.DEVNULL)
-    return disk
-
-
-def text(ram):
-    return " ".join(display(ram).split())
-
-
-def settled(machine, changed=lambda screen: False, tries=60):
-    """Poll the screen every 100 frames until it stays the same for two polls
-    and `changed` holds; return the last dump."""
-    previous, same = None, 0
-    for _ in range(tries):
-        ram = machine.dump(OUT / "look.bin")
-        screen = ram[1024:2024]
-        same = same + 1 if screen == previous else 0
-        if same >= 2 and changed(" ".join(display(ram).split())):
-            return ram
-        previous = screen
-        machine.wait_frames(100)
-    raise RuntimeError("the screen never settled on the expected text")
-
-
-def play(rom, disk):
-    """SPACE at the intro, 1 at the difficulty menu, then 300 frames."""
-    m = Machine(rom, disk=disk, keybuf='load"*",8\\nrun\\n', limit=200,
-                log=OUT / f"monitor-{rom or 'stock'}.log")
-    try:
-        # 15 KB through the emulated drive take about forty seconds.
-        ram = settled(m, lambda screen: "JOYSTICK1" in screen and "PLACE LADDERS" in screen)
-        (OUT / f"{rom or 'stock'}-intro.bin").write_bytes(ram)
+def play(rom, disk, samples=None):
+    name = rom or "stock"
+    with Machine(rom, disk=disk, keybuf='load"*",8\\nrun\\n', limit=130,
+                 log=OUT / f"monitor-{name}.log", registers={"clock": ("a", "x", "y")}) as m:
+        # RND(-TI) seeds the cave. Record all three bytes immediately after
+        # JSR RDTIM, before PACKCLOCK stores them and clears Y.
+        m.sources["clock"] = 0xaf87
+        if samples is not None:
+            m.replay = {key: iter(values) for key, values in samples.items()}
+        m.until(0x1379)  # BASIC-BOSS call to GETIN
+        intro = m.screen_snapshot(OUT / f"{name}-intro.bin", "PLACE LADDERS")
         m.keys(b" ")
-        ram = settled(m, lambda screen: "DIFFICULTY" in screen)
-        (OUT / f"{rom or 'stock'}-menu.bin").write_bytes(ram)
+        m.until(0x1379)
+        menu = m.screen_snapshot(OUT / f"{name}-menu.bin", "DIFFICULTY")
         m.keys(b"1")
-        m.wait_frames(300)
-        m.dump(OUT / f"{rom or 'stock'}-game.bin")
-        return tuple(" ".join(display((OUT / f"{rom or 'stock'}-{part}.bin").read_bytes()).split())
-                     for part in ("intro", "menu", "game"))
-    finally:
-        m.close()
+        m.until(0x0c9f)  # return from the TI$ setter at $A9E3
+        assert m.memory(0xa0, 0xa2) == bytes(3)
+        m.until(0x0c27, skip=40)  # same iteration of the game's delay loop
+        cave = m.screen_snapshot(OUT / f"{name}-game.bin", "WWWWW")
+        m.check_replay()
+        return (intro, menu, cave), m.samples
+
+
+def compare():
+    OUT.mkdir(parents=True, exist_ok=True)
+    disk = games.disk_image(NAME)
+    stock, samples = play("", disk)
+    native, _ = play("native", disk, samples)
+    for i, stage in enumerate(("intro", "menu", "cave")):
+        assert stock[i] == native[i], f"MineCave differs at {stage}, see {OUT}"
+    print(f"MineCave BASIC-BOSS: 3 screens identical, {len(samples['clock'])} clock reads replayed")
+
+
+TESTS = [compare]
 
 
 if __name__ == "__main__":
-    OUT.mkdir(parents=True, exist_ok=True)
-    disk = image()
-    stock, native = play("", disk), play("native", disk)
-    for number, title in enumerate(("intro", "difficulty menu", "after the choice")):
-        same = stock[number] == native[number]
-        print(f"{title}: {'identical' if same else 'DIFFERENT'}")
-        if not same:
-            print("  stock: ", " ".join(stock[number].split())[-200:])
-            print("  native:", " ".join(native[number].split())[-200:])
-    sys.exit(0 if stock == native else 1)
+    compare()

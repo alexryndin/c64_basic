@@ -22,7 +22,7 @@ class Machine:
         cpu = self.cpu
         cpu.sp = 0xfb
         cpu.stPushWord(0xcfff)
-        cpu.pc = self.symbols[routine]
+        cpu.pc = routine if isinstance(routine, int) else self.symbols[routine]
         error = self.symbols["error"]
         for _ in range(300000):
             if cpu.pc == 0xd000:
@@ -93,6 +93,14 @@ def arithmetic():
     one = bytes.fromhex("81 80 00 00 00 00")
     for guard in (0, 1, 7, 128, 255):
         compare("fsubt", one, one, guard)
+    # Compilers also enter FMULTT and FDIVT after testing for zero.
+    for address in (0xba30, 0xbb14):
+        for arg, fac in product(powers((127, 131)), powers((128, 129))):
+            compare(address, arg, fac, 0)
+    # Odd powers fall through from FPWRT to NEGOP.
+    minus_two = bytes.fromhex("82 80 00 00 00 80")
+    for exponent in (one, bytes.fromhex("82 c0 00 00 00 40"), minus_two):
+        compare("fpwrt", minus_two, exponent, 0)
     # -88.25 and -88.5 hit the EXP underflow exit inside MLDEXP.
     for raw in ("87 b0 80 00 00 b0", "87 b1 00 00 00 b1"):
         compare("exp", one, bytes.fromhex(raw), 0)
@@ -108,6 +116,49 @@ def arithmetic():
                 fac[5] &= 127
             compare(routine, arg, fac, 0)
     print(f"{count} arithmetic and number formatting comparisons OK")
+
+
+def external_fac():
+    # Enter the BEQ itself, not just MOV1F. With Z clear MOVVF replaces
+    # X/Y with FORPNT. STOREFAC, unlike MOVMF, skips rounding.
+    for rom in ("", "native"):
+        machine = Machine(rom)
+        m, cpu = machine.memory, machine.cpu
+        destinations = (0x57, 0x5c, 0x5ffb, 0x40fe)
+        for addr, zero, dest in [(0xbbc7, False, 0x5c), (0xbbca, False, 0x57), (0xbbce, True, 0x5ffb),
+                                 (0xbbce, False, 0x40fe), (0xbbd7, False, 0x5ffb)]:
+            for ptr in destinations:
+                m[ptr:ptr+5] = b"!" * 5
+            m[0x49:0x4b] = b"\xfe\x40"
+            m[0x61:0x67] = bytes.fromhex("81 c0 00 00 00 c0")
+            m[0x70] = 0x80
+            cpu.x, cpu.y, cpu.p = 0xfb, 0x5f, 0x32 if zero else 0x30
+            assert machine.call(addr) is None
+            packed = bytes([0x81, 0xc0, 0, 0, int(addr != 0xbbd7)])
+            for ptr in destinations:
+                assert m[ptr:ptr+5] == (packed if ptr == dest else b"!" * 5), (rom, addr, zero)
+
+        # Both loaders preserve X (the stack index in NEXT). Only MOVFM
+        # clears the guard byte. Include a packed number crossing a page.
+        m[0x40fe:0x4103] = bytes.fromhex("81 45 67 89 ab")
+        for addr, register in ((0xbba2, 0x61), (0xba8c, 0x69)):
+            cpu.a, cpu.x, cpu.y, m[0x70] = 0xfe, 0xe7, 0x40, 0xff
+            assert machine.call(addr) is None
+            assert (cpu.x, cpu.y) == (0xe7, 0)
+            assert m[register:register+6] == bytes.fromhex("81 c5 67 89 ab 45")
+            assert m[0x70] == (0 if addr == 0xbba2 else 0xff)
+
+        # MOSpeed feeds the jiffy clock to PACKCLOCK and FLOATCLOCK separately.
+        for ticks in (0, 1, 255, 256, 65535, 65536, 5183999):
+            cpu.a, cpu.x, cpu.y = ticks.to_bytes(3, "little")
+            cpu.p = 0x31
+            assert machine.call(0xaf87) is None
+            assert m[0x62:0x66] == ticks.to_bytes(4, "big") and cpu.y == 0
+            assert machine.call(0xaf7e) is None
+            exponent = ticks.bit_length()
+            assert m[0x61] == (128 + exponent if ticks else 0)
+            assert int.from_bytes(m[0x62:0x66], "big") == ticks << (32 - exponent)
+    print("External FAC loads, stores, both $BBCE paths and clock conversions OK")
 
 
 def editor():
@@ -182,6 +233,7 @@ def external_moves():
 
 
 if __name__ == "__main__":
+    external_fac()
     arithmetic()
     editor()
     memory_moves()

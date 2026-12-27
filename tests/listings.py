@@ -35,7 +35,7 @@ ARCHIVES = {
 }
 DEPS = Path(".deps/listings")
 OUT = Path("build/listings")
-LIMIT = 15            # emulated seconds per machine and listing
+LIMIT = 20            # emulated seconds per machine and listing
 QUESTIONS = 40        # answers at most
 # The clock, the hardware random generator, the raster register and the SID's
 # third oscillator make a listing timing dependent.
@@ -151,11 +151,14 @@ def compare(text, stock, native):
     timed = False
     # A program that never ends asks as many questions as fit into the time:
     # the faster machine gets further. Compare the questions both reached.
+    # Stock running out of time only means it is the slower machine; the
+    # native one running out of time while stock finished stays a difference.
     limited = [bool(s) and s[-1][0] == "limit" for s in (stock, native)]
     stock, native = stock[:-1] if limited[0] else stock, native[:-1] if limited[1] else native
-    if all(limited):
-        count = min(len(stock), len(native))
-        stock, native = stock[:count], native[:count]
+    if limited[0] and len(native) > len(stock):
+        native = native[:len(stock)]
+    elif all(limited) and len(stock) > len(native):
+        stock = stock[:len(native)]
     if [kind for kind, _, _ in stock] != [kind for kind, _, _ in native]:
         return "DIFF", "stock %s, native %s" % (" ".join(k for k, _, _ in stock)[:60],
                                                 " ".join(k for k, _, _ in native)[:60])

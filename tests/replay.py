@@ -33,8 +33,8 @@ if __name__ == "__main__":
     print("PAL, VICE x64sc:             stock     native    speed")
     failures = 0
     for path in sorted((HERE / "corpus").glob("*.py")):
-        # known-*.py reproduce documented differences and are run by hand.
-        if path.stem in ("convert", "__init__") or path.stem.startswith("known-"):
+        # Colour RAM's open-bus bits depend on VIC-II timing.
+        if path.stem in ("convert", "__init__", "known-skyscrape-colour"):
             continue
         if words and not any(word in path.stem for word in words):
             continue

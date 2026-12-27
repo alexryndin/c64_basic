@@ -21,9 +21,9 @@ tvar cmp temppt
 svars lda vartab
     ldx vartab+1
     jsr setdesc
-svar cpx arytab+1
+svar cmp arytab
     bne svargo
-    cmp arytab
+    cpx arytab+1
     beq arrays
 svargo jsr stringtype
     bmi skipvar
@@ -36,6 +36,13 @@ skipvar lda #7
 nextvar jsr stepdesc
     beq svar
 
+; DVAR advances A/X by three. Compare the low byte first: only once
+; every 256 descriptors do we need to check the page as well.
+nextstr jsr dvar
+arystr cmp arypnt
+    bne nextstr
+    cpx arypnt+1
+    bne nextstr
 arrays cpx strend+1
     bne array
     cmp strend
@@ -56,11 +63,6 @@ array ldy #2
     asl
     adc #5
     jsr stepdesc
-arystr cpx arypnt+1
-    bne :+
-    cmp arypnt
-    beq arrays
-:   jsr dvar
     beq arystr
 skiparray lda arypnt
     ldx arypnt+1
@@ -132,32 +134,3 @@ setdesc sta index
     stx index+1
     ldy #0
     rts
-
-; VAL needs a temporary zero after the last character. Keep the
-; original base in INDEX2 and the length on the stack across FIN.
-;@ val st2txt
-val jsr len1
-    bne :+
-    jmp zerofc
-:   ldx #1
-:   lda txtptr,x
-    sta strng2,x
-    lda index1,x
-    sta txtptr,x
-    sta index2,x
-    dex
-    bpl :-
-    tya
-    pha
-    lda (index2),y
-    pha
-    lda #0
-    sta (index2),y
-    jsr chrgot
-    jsr fin
-    pla
-    tax
-    pla
-    tay
-    txa
-    sta (index2),y

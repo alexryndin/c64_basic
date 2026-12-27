@@ -184,6 +184,21 @@ stxtpt jsr restor
     sty txtptr+1
     rts
 
+; Test the string address against FRETOP and the descriptor against
+; VARTAB with one unsigned 16-bit comparison each.
+;@ getspt dntcpy
+getspt ldy #1
+    lda (facmo),y
+    cmp fretop
+    iny
+    lda (facmo),y
+    sbc fretop+1
+    bcc dntcpy
+    lda facmo
+    cmp vartab
+    lda faclo
+    sbc vartab+1
+    bcs copy
 ;@ copyc printn
 copyc sta dscpnt
     sty dscpnt+1
@@ -211,6 +226,52 @@ swapinput ldx #1
     dex
     bpl :-
     jmp chrgot
+
+; Array bounds are stored high byte first. Compare low then high
+; with borrow, leaving Y on the low byte and X holding the subscript.
+;@ inlpnm inlpn1
+inlpnm sta curtol+1
+    iny
+    iny
+    pla
+    tax
+    sta indice
+    cmp (lowtr),y
+    dey
+    pla
+    sta indice+1
+    sbc (lowtr),y
+    iny
+    bcc inlpn1
+bserr7 jmp bserr
+omerr1 jmp omerr
+
+; Keep the high byte in A, and the low byte in DECCNT during
+; multiplication. UMULT returns high in both A and Y, low in X.
+;@ umultd fre
+umultd sta addend+1
+    ldx #16
+    lda #0
+    sta deccnt
+umultc asl deccnt
+    rol
+    bcs omerr1
+    asl curtol
+    rol curtol+1
+    bcc umlcnt
+    tay
+    clc
+    lda deccnt
+    adc addend
+    sta deccnt
+    tya
+    adc addend+1
+    bcs omerr1
+umlcnt dex
+    bne umultc
+    ldx deccnt
+    tay
+    rts
 
 ;@ cont contrt
 cont bne contrt

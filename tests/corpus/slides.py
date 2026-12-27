@@ -7,8 +7,9 @@ keys, SPACE and RETURN choose one (the chosen line is reprinted in reverse video
 with cursor codes and `LEFT$`).  RETURN makes the menu print LOAD"name",8 and RUN
 into the keyboard buffer and end, so the C64 loads and runs the chosen program by
 itself.  The programs that use `lores.ml` (`LORES DEMO`, `PRESENTATION0`, `BIG
-EDITOR`, `TWO TITLES`) fail on the native ROM pair: the machine code calls FRMEVL
-at its stock address $ad9e to evaluate its parameters, see slides-lores.py.
+EDITOR`, `TWO TITLES`) evaluate their parameters through FRMEVL at its stock
+address $ad9e; the native pair keeps it there, and `known-slides-lores.py`
+compares the big text the machine code prints.
 `DISPLAY FILE` is pure BASIC: INPUT, `OPEN 1,8,3,name+",r,s"`, `GET#1`, `ST`, `ASC`,
 `POS(0)`, `PRINT SPC()`.
 """
@@ -57,13 +58,3 @@ TESTS = [
 if __name__ == "__main__":
     import replay
     replay.run(TESTS)
-
-
-# Differences between the ROM pairs that this file does not test;
-# each has a reproducer next to it that exits with 1 while it exists.
-KNOWN = [
-    "LORES DEMO and the slide show: loires.ml evaluates the argument of SYS 49161 with "
-    "JSR $AD9E, the stock FRMEVL. On native that address is the tail of FRMNUM, so the "
-    "program stops with ?TYPE MISMATCH ERROR IN 35 "
-    "(python3 tests/corpus/known-slides-lores.py).",
-]

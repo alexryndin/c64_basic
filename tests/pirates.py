@@ -265,8 +265,7 @@ def compare(limit=30):
     native = Session("native", stock.samples)
     native.play(limit, verbose=False)
     assert native.reached_town, "the native machine did not reach the town where stock did"
-    for source, stream in native.m.replay.items():
-        assert next(stream, None) is None, f"unused random inputs from {source}"
+    native.m.check_replay()
     assert len(stock.stops) == len(native.stops), (len(stock.stops), len(native.stops))
     for step, ((line, text, left), (other, right_text, right)) in enumerate(zip(stock.stops, native.stops)):
         assert line == other, (step, line, other)

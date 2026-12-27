@@ -4,9 +4,10 @@ $C000-$D42B, hooks the BASIC vectors at $0304-$0309 (crunch, list, execute) and 
 the tokens HIRES, COLOR, PLOT, RECT, PATTERN, SHAPE.  It calls about fifteen internal
 addresses of the stock BASIC ROM ($AEF7-$AEFF, $B79B, $B7EB, $B7F7, $AD8A, $AD9E,
 $AB47, $A57C).  LOAD"SPLASH",8 then chains to LICENSE, whose menu (GET at line 160)
-offers H, D, R, Q; Q resets the machine.
-EXPECTED TO FAIL on the native ROM pair (stock passes): the program is bound to stock
-ROM addresses.  Evidence is written to build/known/hires-c64/.
+offers H, D, R, Q; Q returns to direct mode.
+The commands end through END and the hooked error vector. The extension
+keeps its bitmap only if the vector receives A = $81. Check the VIC-II
+mode and the bitmap under KERNAL after HIRES and PLOT.
 """
 import sys; sys.path.insert(0, "tests"); import games
 from games import Step
@@ -24,16 +25,29 @@ def hires():
     # Q clears the screen and ENDs; the extension stays installed in direct mode.
     # Every command is the last one of its keys; the stop is the entry of the next
     # LET (or PRINT) statement, where the previous command's result is visible.
-    yield Step("end", 200, "HIRES 1 CLR\rA=PEEK(53272)\r", text="")
+    # VICE's I/O bank exposes the VIC-II and RAM underneath the KERNAL.
+    yield Step("end", 200, "HIRES 1 CLR\rA=PEEK(53272)\r", commands=("bank io",))
     yield Step("let", 65480, "PLOT 1,10,10\rB=PEEK(53272)\r", "READY. HIRES 1 CLR")
-    yield Step("let", 65480, "HIRES 0\rPRINT \"BACK\"\r", "READY. PLOT 1,10,10")
+    yield Step("let", 65480, "HIRES 0\rPRINT \"BACK\"\r", "READY. PLOT 1,10,10",
+               commands=("bank cpu",))
     yield Step("print", 65480, text='READY. HIRES 0 READY. PRINT "BACK"')
     yield Step("print", 65480, text='PRINT "BACK" BACK')
 
 
-TESTS = [
-    ("apps-hires.d64", hires, dict(boot='load"loadhires",8\\nrun\\n')),
-]
+def compare():
+    snapshots = games.compare("apps-hires.d64", hires, boot='load"loadhires",8\\nrun\\n')
+    bitmap = bytearray(8000)
+    # (10, 10): second character row, second column, scanline 2, bit 5.
+    bitmap[320 + 8 + 2] = 0x20
+    for name, dumps in zip(("stock", "native"), snapshots):
+        cleared, plotted, text = dumps[5:8]
+        assert cleared[0xe000:0xff40] == bytes(8000), name
+        assert plotted[0xe000:0xff40] == bitmap, name
+        assert all(ram[0xd011] & 0x20 and ram[0xd018] == 0x79 for ram in (cleared, plotted)), name
+        assert not text[0xd011] & 0x20, name
+
+
+TESTS = [compare]
 
 
 if __name__ == "__main__":

@@ -324,6 +324,7 @@ def compare(name, scenario, boot=None, limit=183):
         detail += "  score " + ":".join(map(str, scores(actual[-1])))
     print(f"{name:16} {len(steps):3} checks  {stock/PAL_HZ:8.3f}s  {native/PAL_HZ:8.3f}s  "
           f"{stock/native:.3f}x{detail}")
+    return expected, actual
 
 
 if __name__ == "__main__":

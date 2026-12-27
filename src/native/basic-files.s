@@ -3,13 +3,11 @@
 ;@ plsv paoc15
 plsv lda #0
     jsr $ffbd
-    ldx #1
-    ldy #0
-    jsr $ffba
+    jsr defaultdev
     jsr paoc20
     jsr paoc15
+    ; GETBYT ends in CHRGET, which leaves Y zero: the command for SETLFS.
     jsr optional
-    ldy #0
     stx andmsk
     jsr $ffba
     jsr optional
@@ -23,12 +21,9 @@ paoc lda #0
     jsr getbyt
     stx andmsk
     txa
-    ldx #1
-    ldy #0
-    jsr $ffba
+    jsr defaultdev
     jsr optional
     stx eormsk
-    ldy #0
     lda andmsk
     cpx #3
     bcc setspec
@@ -56,3 +51,6 @@ paoc30 jsr chkcom
 paoc32 jsr chrgot
     bne paocx
     jmp snerr
+defaultdev ldx #1
+    ldy #0
+    jmp $ffba

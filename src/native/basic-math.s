@@ -107,7 +107,7 @@ fadd2 adc oldov
         sta faclo-i
     .endrepeat
 
-;@ negfch overr
+;@ negfch incfac
 negfch sec
     lda #0
     sbc facov
@@ -120,66 +120,70 @@ negfch sec
     bpl :-
     rts
 
-; ROUND is the only caller that increments the mantissa. Overflow
-; continues through RNDSHF with the original carry and register A.
-;@ incrnd sign
-incrnd inc faclo
-    bne movrts
-    inc facmo
-    bne movrts
-    inc facmoh
-    bne movrts
-    inc facho
-    bne movrts
-    jmp rndshf
-
 ;@ fmultt conupk
-fmultt beq multrt
-    jsr muldiv
+; Keep the JSR at $BA30 for callers that have already tested FACEXP.
+fmultt bne *+5
+    jmp movrts                  ; a zero multiplier leaves FAC alone
+multiply jsr muldiv
     lda #0
-    ldx #3
-:   sta resho,x
-    dex
-    bpl :-
+    sta resho
+    sta resmoh
+    sta resmo
+    sta reslo
     ldy #4
     lda facov
-; A zero multiplier byte normally shifts the partial product by eight.
-; Preserve the stock extra shift after two consecutive zero bytes.
-mltply bne mltpl1
-    sbc #8
-    sty oldov
-    ldx #resho-1
-    jsr shiftr
-    ldy oldov
-    bcc mulnext
+    ; Shifting a zero product for a zero guard byte leaves it zero.
+    ; SHIFTR would also have cleared carry for the next multiplier byte.
+    clc
+    beq mulnext
 mltpl1 lsr
     ora #$80
-mltpl2 tax
-    bcc mltpl3
+    ; ROR only touches the product in memory. Keep the remaining
+    ; multiplier bits in A unless this bit requires an addition.
+mltpl2 bcc mltpl3
+    tax
     clc
     .repeat 4, i
         lda reslo-i
         adc arglo-i
         sta reslo-i
     .endrepeat
+    txa
 mltpl3 ror resho
     ror resmoh
     ror resmo
     ror reslo
     ror facov
-    txa
     lsr
     bne mltpl2
 mulnext dey
     bmi muldone
     lda facho,y
-    jmp mltply
+    bne mltpl1
+    ; Preserve the stock extra shift after two consecutive zero bytes.
+    sbc #8
+    sty oldov
+    ldx #resho-1
+    jsr shiftr
+    ldy oldov
+    bcc mulnext
 muldone jmp movfr
-multrt rts
 
+; Use the same packed layout as MOVFM, keeping X intact for external
+; callers. Y counts the four mantissa bytes, then indexes the exponent.
 ;@ conupk muldiv
-conupk ldx #argexp-fac
-    jsr unpack
+conupk sta index1
+    sty index1+1
+    ldy #4
+:   lda (index1),y
+    sta argexp,y
+    dey
+    bne :-
+    sta argsgn
+    ora #$80
+    sta argho
+    lda (index1),y
+    sta argexp
     lda facsgn
 signs eor argsgn
     sta arisgn
@@ -244,32 +248,15 @@ divnrm lsr
     ror
     sta facov
 
-;@ movfr mov2f
+;@ movfr movfm
 movfr ldx #3
 :   lda resho,x
     sta facho,x
     dex
     bpl :-
     jmp normal
-; MOVFM and CONUPK write the same format at offsets 0 and 8.
-movfm ldx #0
-    stx facov
-unpack sta index1
-    sty index1+1
-    ldy #4
-    .repeat 3, i
-        lda (index1),y
-        sta faclo-i,x
-        dey
-    .endrepeat
-    lda (index1),y
-    sta facsgn,x
-    ora #$80
-    sta facho,x
-    dey
-    lda (index1),y
-    sta facexp,x
-    rts
+mov3f ldx #tempf3
+    bne movtemp
 
 ;@ fcompn fcompc
 fcompn sty index2+1
@@ -332,11 +319,6 @@ forpsh jsr round
 ; Keep each coefficient table on one page. Only the low byte of
 ; POLYPT changes in the polynomial loop. The linker checks every
 ; final coefficient address, including after future layout changes.
-;@ logcn2 logcn2
-    .pushseg
-    .segment "LOGCOEF"
-;@ sqr05 sqr05
-    .popseg
 ;@ poly1 rmulc
     .assert >logcn2 = >(logcn2+16), lderror, "LOG table crosses a page"
     .assert >expcon = >(expcon+36), lderror, "EXP table crosses a page"

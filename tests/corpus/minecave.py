@@ -2,7 +2,7 @@
 
 The `minecave.prg` shipped in the repository is compiled with the BASIC-BOSS
 compiler (one BASIC line, `SYS 2085`, machine code that calls BASIC ROM entry points
-at their stock addresses); it does not run on the native ROM pair, see
+at their stock addresses) and runs on both ROM pairs, see
 `known-minecave-compiled.py`.  This is the source as interpreted BASIC V2: 500 lines, integer
 variables, `SYS 65520` (KERNAL PLOT) for the status bar, SID pokes for sound, GET of
 W A S D (or joystick 1).
@@ -56,13 +56,3 @@ TESTS = [
 if __name__ == "__main__":
     import replay
     replay.run(TESTS)
-
-
-# Differences between the ROM pairs that this file does not test;
-# each has a reproducer next to it that exits with 1 while it exists.
-KNOWN = [
-    "minecave.prg as shipped is compiled with BASIC-BOSS and its runtime calls entry "
-    "points of the BASIC ROM at their stock addresses: on native the intro is printed "
-    "wrongly and the processor jams after the difficulty menu "
-    "(python3 tests/corpus/known-minecave-compiled.py).",
-]

@@ -174,7 +174,11 @@ instruction:
     bne @skip
     lda value+1
     cmp letter1,x
+.ifdef NATIVE
+    jeq found
+.else
     beq found
+.endif
 @skip:
     dex
     bpl @find
@@ -196,6 +200,9 @@ instruction:
     sta txtptr+1
     jmp again
 
+.ifdef NATIVE
+    .segment "ENCODE"
+.endif
 found:
     stx op
     jsr advance
@@ -205,16 +212,11 @@ found:
     cpx #first_general
     bcs @lookup
     cpx #first_branch
-    bcs @branch
-    tay
-    beq @valid
-@invalid:
-    jmp snerr
-@branch:
+    bcc @implied
     cmp #3
     beq :+
     cmp #8
-    bne @invalid
+    bne bad_mode
 :   lda bases,x
     jsr emit
     ; EMIT leaves carry clear. Subtract the remaining byte via borrow.
@@ -240,13 +242,13 @@ found:
     iny
     cmp #15
     bne @scan
-    ; e.g. LDA $10,Y and JMP $10 have no short encoding.
+    ; LDA $10,Y and JMP $10 have no short encoding. Modes 3..5 may
+    ; fall back to 8..10. CMP #15 left carry set for the subtraction.
     lda mode
+    sbc #3
     cmp #3
-    bcc @invalid
-    cmp #6
-    bcs @invalid
-    adc #5
+    bcs bad_mode
+    adc #8
     sta mode
     bne @lookup
 @match:
@@ -276,6 +278,13 @@ found:
 @done:
     jmp next
 
+; Keep the syntax error within branch range of both the mode and
+; the number parser in the native ROM.
+@implied:
+    tay
+    beq @valid
+bad_mode:
+    jmp snerr
 bad_range:
     jmp fcerr
 emit:
@@ -295,6 +304,9 @@ emit:
 
 ; Modes: implied, relative, immediate, zp, zp,X, zp,Y, (zp,X), (zp),Y,
 ; absolute, absolute,X, absolute,Y, (absolute).
+.ifdef NATIVE
+    .segment "OPERAND"
+.endif
 operand:
     ldx #0
     tay
@@ -336,6 +348,9 @@ setmode:
     rts
 bad_operand:
     jmp snerr
+.ifndef NATIVE
+bad_address = bad_operand
+.endif
 indirect:
     jsr chrget
     jsr address
@@ -367,14 +382,23 @@ indirect:
     ldx #7
     bne indexmode
 
+.ifdef NATIVE
+    .segment "ADDRESS"
+bad_address:
+    jmp snerr
+.endif
 address:
     cmp #'A'
+.ifdef NATIVE
+    jcc number
+.else
     bcc number
+.endif
     jsr identifier
     ldx pass
     beq @placeholder
     jsr lookup
-    bcc bad_operand
+    bcc bad_address
     ldy #2
     read_byte slot
     sta value
@@ -389,6 +413,10 @@ address:
     dey
     jmp advance
 
+.ifdef NATIVE
+    .segment "ENCODE"
+bad_name = bad_mode
+.endif
 number:
     ; CHRGET already left the first character in A.
     ldx #10
@@ -451,9 +479,18 @@ number:
     bne @digit                  ; CHRGET: zero and ':' both end the number
 @end:
     lda len
+.ifdef NATIVE
+    beq bad_name
+    rts
+    .segment "IDENTIFIER"
+bad_label:
+    jmp snerr
+.else
     bne valid_name
 bad_name:
     jmp snerr
+bad_label = bad_name
+.endif
 identifier:
     ldy #0
     sty value+1
@@ -482,16 +519,28 @@ identifier:
 @other:
     cpy #0
     sty len
-    beq bad_name
+    beq bad_label
 valid_name:
     rts
 
+.ifdef NATIVE
+    .segment "ADDRESS"
+.endif
 define:
     jsr lookup
+.ifdef NATIVE
+    bcs bad_address
+.else
     bcs bad_name
+.endif
     ; A slot is a pointer to the original label followed by its PC.
     ; STREND and FRETOP remain unchanged, even if BASIC throws an error.
+.ifdef NATIVE
+    lda #4
+    jsr stepdesc
+.else
     jsr bump_slot
+.endif
     lda fretop
     cmp slot
     lda fretop+1
@@ -514,7 +563,7 @@ define:
     lda slot
     sta limit
 .ifdef NATIVE
-    stx limit+1                 ; BUMP_SLOT returned the high byte in X
+    stx limit+1                 ; STEPDESC returned the high byte in X
 .else
     lda slot+1
     sta limit+1
@@ -522,11 +571,10 @@ define:
     ldy len
     rts
 
-bump_slot:
 .ifdef NATIVE
-    lda #4
-    jmp stepdesc
+    .segment "LOOKUP"
 .else
+bump_slot:
     clc
     lda slot
     adc #4
@@ -587,10 +635,12 @@ lookup:
     bne @compare
     rts
 @skip:
-    jsr bump_slot
 .ifdef NATIVE
+    lda #4
+    jsr stepdesc
     beq @slot                   ; stepdesc returns A/X = slot, Y = 0
 .else
+    jsr bump_slot
     jmp @slot
 .endif
 @missing:
@@ -598,10 +648,12 @@ lookup:
     rts
 
 .ifdef NATIVE
-    .segment "ASMTAIL"
-.endif
+    .segment "ASM"
+bad_tail = bad_line
+.else
 bad_tail:
     jmp snerr
+.endif
 finish:
     jsr chrgot
     tax

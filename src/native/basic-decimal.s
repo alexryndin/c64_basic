@@ -45,10 +45,7 @@ fout2 clc
 fouldy ldy fbufpt
 
 ; Store one column per byte so all four additions use the same index.
-;@ foutbl cksma0
-    ; Undefined numeric variables refer to ZERO. Although V2 ignores
-    ; the last two bytes, an assignment copies them into BASIC RAM.
-    .byte $fa,$0a
+;@ err01 err01
     .macro column shift
         .byte <(-1 >> shift), <(10 >> shift), <(-100 >> shift)
         .byte <(1000 >> shift), <(-10000 >> shift), <(100000 >> shift)
@@ -56,6 +53,10 @@ fouldy ldy fbufpt
         .byte <(60 >> shift), <(-600 >> shift), <(3600 >> shift)
         .byte <(-36000 >> shift), <(216000 >> shift), <(-2160000 >> shift)
     .endmacro
+;@ foutbl cksma0
+    ; Undefined numeric variables refer to ZERO. Although V2 ignores
+    ; the last two bytes, an assignment copies them into BASIC RAM.
+    .byte $fa,$0a
 weights
     column 0
     .pushseg

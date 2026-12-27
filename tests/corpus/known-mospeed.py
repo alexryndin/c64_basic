@@ -1,67 +1,78 @@
-"""MOSpeed-compiled BASIC games (EgonOlsen71, Unlicense) on both ROM pairs.
+"""EgonOlsen71's MOSpeed games: compare the first screen waiting for input.
 
-Kidelyneen, Vittorio and Martian Invasion Redux are published as BASIC stubs
-(`0 SYS 2072`) followed by machine code from the MOSpeed compiler. Its
-runtime calls routines of the BASIC ROM at their stock addresses: MOVFM
-$BBA2, MOVMF, GIVAYF $B391, GETADR $B7F7, FRMEVL $AD9E, FADD and others.
-Those have moved in the native ROM.
-
-Kidelyneen is taken as the example. The stock pair prints the title and
-runs; the native pair is back at READY. instead of the title.
-
-This is a reproducer of a known difference, not a test: it exits with 1
-while the two machines differ. Run it from the repository root with
-`python3 tests/corpus/known-mospeed.py`.
+The BASIC stubs launch a decompressor. Break at the call to GETIN in the
+running program; offsets in the packed file are not execution addresses.
+The runtime calls BASIC routines including MOVFM, STOREFAC, GIVAYF and
+the second halves of GETTIM and READCLOCK.
 """
+import shutil
 import sys
-from hashlib import sha256
 from pathlib import Path
-from urllib.request import urlopen
 
 sys.path.insert(0, "tests")
-sys.path.insert(0, "tests/corpus")
-from games import display  # noqa: E402
+import games  # noqa: E402
 from monitor import Machine  # noqa: E402
 from vice import workspace  # noqa: E402
 
-SOURCE = ("EgonOlsen71/Kidelyneen/05a10bd1437f491b5555136e26f5c651945c0666/build/kidelyneen_AD.d64",
-          "9a151c24619ddc49506f1cca53297c63a6f2c42185f803b091b2f77637eb3bfd")
+games.SOURCES["board-kidelyneen.d64"] = (
+    "EgonOlsen71/Kidelyneen/05a10bd1437f491b5555136e26f5c651945c0666/build/kidelyneen_AD.d64",
+    "9a151c24619ddc49506f1cca53297c63a6f2c42185f803b091b2f77637eb3bfd")
+games.SOURCES["board-c64games.d64"] = (
+    "EgonOlsen71/c64games/9de1f2366adc52be25819de7f433e6f14d317a90/various_games.d64",
+    "2f7b59fff0e6f80b7396d2a2efe888cedea43de39747119e377abbec24444a85")
+games.SOURCES["board-marsinvasion.d64"] = (
+    "EgonOlsen71/MartianInvasionRedux/40677f34dc731ff8779c2212dd2b32bb9f115b01/"
+    "dist/Martian%20Invasion%20Redux.d64",
+    "f4c6209dd5ba0f172ac42010837d279dbe8834755abef617ff80c04e0017cef9")
 OUT = Path("build/known/mospeed")
+PROGRAMS = [
+    ("board-kidelyneen.d64", "kidelyneen", 0x6126, "COMPILED WITH MOSPEED"),
+    ("board-c64games.d64", "vittorio", 0x7447, "VITTORIO!"),
+    ("board-c64games.d64", "mostris", 0x27a4, "SCORE: 0"),
+    ("board-c64games.d64", "uberswap", 0x5521, "UBERSWAP"),
+    ("board-marsinvasion.d64", "marsinvasion rx", 0x4784, "FIRE KEY TO PLAY"),
+]
 
 
-def image():
-    source = Path(".deps/games/board-kidelyneen.d64")
-    if not source.exists():
-        source.parent.mkdir(parents=True, exist_ok=True)
-        with urlopen("https://raw.githubusercontent.com/" + SOURCE[0], timeout=60) as response:
-            source.write_bytes(response.read())
-    assert sha256(source.read_bytes()).hexdigest() == SOURCE[1], "unexpected SHA-256"
-    return source
+def play(rom, image, program, stop, text, samples=None):
+    disk = workspace / "mospeed.d64"
+    shutil.copyfile(games.source_file(image), disk)
+    prefix = OUT / f"{program}-{rom or 'stock'}"
+    with Machine(rom, disk=disk, keybuf=f'load"{program}",8\\nrun\\n', limit=150,
+                 log=prefix.with_suffix(".log")) as m:
+        if samples is not None:
+            m.replay = {key: iter(values) for key, values in samples.items()}
+        if program in ("mostris", "uberswap"):
+            m.until(0x0818)
+            m.sources["clock"] = 0xaf87
+            m.registers["clock"] = ("a", "x", "y")
+        if program == "uberswap":
+            # The board depends on the raster line. Two LDY $D012 sites
+            # are fixed. The third is a self-modifying PEEK: replay only
+            # the raster reads, leaving all other PEEK results untouched.
+            m.sources.update(row=0x0bf5, column=0x0c4b, peek=0x5757)
+            m.conditions["peek"] = "(@ram:$5755 == $12) && (@ram:$5756 == $d0)"
+            for name in ("row", "column", "peek"):
+                m.registers[name] = ("y",)
+        m.until(stop)
+        assert m.memory(stop, stop+2) == b"\x20\xe4\xff", program
+        screen = m.screen_snapshot(prefix.with_suffix(".bin"), text)
+        m.check_replay()
+        return screen, m.samples
 
 
-def play(rom, disk):
-    """Wait until the game clears the boot screen, give it ten seconds, return the screen."""
-    m = Machine(rom, disk=disk, keybuf='load"kidelyneen",8\\nrun\\n', limit=150,
-                log=OUT / f"monitor-{rom or 'stock'}.log")
-    try:
-        for _ in range(80):           # the drive needs about half a minute for the load
-            m.wait_frames(60)
-            ram = m.dump(OUT / "look.bin")
-            if "COMMODORE 64 BASIC V2" not in display(ram):
-                break
-        else:
-            raise RuntimeError("the boot screen was never cleared")
-        m.wait_frames(600)
-        ram = m.dump(OUT / f"{rom or 'stock'}.bin")
-        return " ".join(display(ram).split())
-    finally:
-        m.close()
+def compare():
+    OUT.mkdir(parents=True, exist_ok=True)
+    for case in PROGRAMS:
+        stock, samples = play("", *case)
+        native, _ = play("native", *case, samples=samples)
+        name = case[1]
+        assert stock == native, f"{name}: screen or colour differs, see {OUT}"
+        print(f"MOSpeed {name}: identical at GETIN, {sum(map(len, samples.values()))} inputs replayed")
+
+
+TESTS = [compare]
 
 
 if __name__ == "__main__":
-    OUT.mkdir(parents=True, exist_ok=True)
-    disk = image()
-    stock, native = play("", disk), play("native", disk)
-    for name, screen in (("stock", stock), ("native", native)):
-        print(f"{name:7}: {screen[-150:]}")
-    sys.exit(0 if stock == native else 1)
+    compare()

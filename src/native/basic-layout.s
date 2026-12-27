@@ -1,18 +1,27 @@
 ;@ patchs sqr
-; The normal vectors still point at the interpreter. Only a leading !
-; bypasses tokenization, just as REM does after its keyword.
-;@ ncrnch kloop
-ncrnch ldx txtptr
-    ldy #4
-    sty dores
-    lda bufofs,x
-    eor #'!'                    ; ASMTEXT needs zero; KLOOP reloads A
+; Hi-Res BASIC copies NCRNCH and patches four instructions in its
+; keyword search. Keep both halves of the search at their V2 offsets.
+;@ kloop cmpspc
+kloop lda bufofs,x
+    bpl cmpspc
+    cmp #pi
+    beq stuffh
+    bne skiphi
+; Quoted strings and DATA have already been handled. Outside them,
+; copy the rest of an assembler line verbatim, as for REM.
+;@ kloop1 mustcr
+kloop1 jsr chrgot+3
+    bcc stuffh
+    eor #'!'
     beq asmtext
 ;@ nodatt str1
-nodatt sec
-    sbc #remtk-$3a
+; Only REM can give zero here. It sorts after DATA, hence C is set.
+nodatt sbc #remtk-$3a
     bne kloop
 asmtext sta endchr
+;@ nthis nthis
+skiphi inx
+    bne kloop
 
 ; Keep the fall-through from FOR to NEWSTT even for an empty line tail.
 ;@ dircn1 gone
@@ -49,11 +58,6 @@ n32768 .byte 144
     .pushseg
     .segment "TEN"
 ;@ div10 div10
-    .popseg
-;@ abs abs
-    .pushseg
-    .segment "ABSVAL"
-;@ fcomp fcomp
     .popseg
 
 ; Toggle the delimiter between colon and zero at each quote.

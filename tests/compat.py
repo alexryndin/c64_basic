@@ -38,6 +38,11 @@ cases = [
     '20 IF A<>B THEN PRINT "DIFFERENT"\nRUN\n',
     'PRINT 4=4;4<>4;4>0;4<0;"ABC"<"ABD";"AB">="ABC";"">""\n',
     '10 FOR I=8 TO -2 STEP -2:FOR J=1 TO 3:PRINT I+J;:NEXT J,I\nRUN 10\n',
+    '10 FOR I=5 TO 1 STEP -2:FOR J=1 TO 3:GOSUB 100:NEXT I:END\n'
+    '100 FOR K=0 TO 1 STEP .5:PRINT I;J;K:NEXT:RETURN\nRUN\n',
+    # LINPRT prints the unsigned integer in A:X. Exercise the entry
+    # directly, independent of LIST and BASIC's error message path.
+    'POKE780,128:POKE781,1:SYS48589\nPOKE780,255:POKE781,255:SYS48589\n',
     '10 S=5:STOP\n20 PRINT "FINISH";S:END\nRUN\nCONT\n',
     '10 PRINT "X":REM ABC:PRINT 2\n63999 PRINT "HELLO"\nLIST\nRUN\n64000 PRINT 1\n',
     '65535 PRINT 1\n65536 PRINT 2\n99999 PRINT 3\nLIST\n',
@@ -45,6 +50,8 @@ cases = [
     '10 PRINT 1E-36;INT(-1E-37);INT(-1E-38);INT(1E-35);1.23456789E38\nRUN\n',
     'PRINT 2^(-127.5)+3;EXP(-88.5)+4;2^(-127);2^(-128);EXP(-89)\n',
     'PRINT 3=-(-3);A(1)=0;2^3^2;(2^3)^2;2^(3^2);0^0\n',
+    '10 PRINT (-2)^3;(-2)^1;(-2)^4;(-2)^(-3)\nRUN\n',
+    '10 PRINT "X"\n20 PRINT "Y"\n30 PRINT "Z"\nLIST 10-20\nLIST -20\nLIST 20-\n',
     '10 A%=-32768:B%=32767:PRINT A%;B%;NOT B%;A% OR 3;B% AND 255\nRUN\n',
     '10 PRINT 32768;65535;65536;99999999.9;999999999;1E9;1E-3;1E-2\nRUN\n',
     '10 DIM A$(3):X$="1234567890":S$=X$+X$\n'
@@ -52,6 +59,9 @@ cases = [
     '30 PRINT FRE(0);LEN(A$(0));A$(2);S$\nRUN\n',
     '10 DIM X$(4),Y%(5),Z(60):Z(60)=1.25:X$(2)="A"+"B":Y%(4)=-1\n'
     '20 A=1:B=2:C=3:D=4:PRINT FRE(0);X$(2);Z(60);Y%(4)\nRUN\n',
+    # The array end has the same low byte as the first descriptor.
+    '10 DIM A$(255),B$(1):A$(0)="A"+"B":A$(255)=STR$(42):B$(1)=A$(0)+"C"\n'
+    '20 PRINT FRE(0);A$(0);A$(255);B$(1)\nRUN\n',
     # Allocating B, C and D shifts 255, 256, 257 or 512 bytes, including
     # the array header. Check both ends of each overlapping copy.
     '10 DIM A%(123):A%(0)=127:A%(123)=-456\n20 B=1:C=2:D=3:PRINT A%(0);A%(123);B;C;D\nRUN\n',

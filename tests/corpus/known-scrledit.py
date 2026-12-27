@@ -5,8 +5,6 @@ TXTTAB to $0D00, prints a credit through the stock routine at $AB1E (.strout) an
 BASIC/KERNAL vectors KEYLOG ($028F), IRQ ($0314), NMI ($0318) and IMAIN ($0302).
 Here only the installation and the IMAIN hook are driven; the F1/F3/F5/F7 keys
 are read from the keyboard matrix by the IRQ hook and cannot be injected.
-EXPECTED TO FAIL on the native ROM pair (stock passes): the program is bound to stock
-ROM addresses.  Evidence is written to build/known/scrledit/.
 """
 import sys; sys.path.insert(0, "tests"); import games
 from games import Step

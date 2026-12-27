@@ -103,21 +103,11 @@ isvret sta facmo
     ldy varnam+1
     cpx #'T'
     bne qstatv
-    tya
-    and #$7f
-    cmp #'I'
+    cpy #'I'
+    beq readclock
+    cpy #$c9
     bne ordinary
-    jsr rdtim
-    stx facmo
-    sty facmoh
-    sta faclo
-    ldy #0
-    sty facho
-    bit valtyp
-    bmi timestr
-    tya
-    ldx #160
-    jmp floatb
+    jsr gettim
 timestr sty tenexp
     dey
     sty fbufpt
@@ -149,6 +139,21 @@ ordinary bit valtyp
 gomovf lda facmo
     ldy faclo
     jmp movfm
+
+; BASIC-BOSS uses READCLOCK. MOSpeed reads the jiffy counter itself,
+; then calls PACKCLOCK and FLOATCLOCK separately with carry set.
+    .res 1, $aa
+readclock jsr gettim
+floatclock tya
+    ldx #160
+    jmp floatb
+gettim jsr rdtim
+packclock stx facmo
+    sty facmoh
+    sta faclo
+    ldy #0
+    sty facho
+    rts
 
 ; PTRGT2 is the DEF FN entry with the high bit of the name set.
 ;@ ptrget ptrgt3

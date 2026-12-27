@@ -11,10 +11,10 @@ Colour RAM is a 4-bit wide SRAM: bits 7..4 of a CPU read are the open-bus value 
 by the last VIC-II fetch.  VICE emulates that, so OC (the byte of colour RAM read at
 that instant) contains a timing dependent upper nibble.  Stock and native reach the
 PEEK at different cycles, and after the first or second jump (depending on the exact
-timing of the run) the two machines store different values: one reads $f0 (bytes
-88 70 00 00 00), the other $00.  Everything else compared is identical.
+timing of the run) the two machines can store different values: e.g. $f2 (bytes
+88 72 00 00 00) and $02. Both still draw the same colour.
 
-Usage: python3 skyscrape-colour.py   (exit status 1 when the ROM pairs differ)
+Usage: python3 tests/corpus/known-skyscrape-colour.py   (exit status 1 when the ROM pairs differ)
 Dumps are written to build/known/skyscrape-colour/.
 """
 import sys
@@ -63,9 +63,9 @@ def scalars(ram):
 def climb():
     yield games.Step("get", 370, " ", "PRESS A KEY")
     yield games.Step("get", 1170, "X", "SCORE 00000")
-    yield games.Step("get", 1170, "M", skip=3)       # (20, 4): first jump
-    yield games.Step("get", 1170, "M", skip=5)       # (20, 14): second jump
-    yield games.Step("get", 1170)                    # (20, 19): third jump
+    yield games.Step("get", 1170, "M")               # first jump at column 1
+    yield games.Step("get", 1170, "M", skip=5)       # second jump at column 11
+    yield games.Step("get", 1170)                    # landed at column 16
     yield games.Step("get", 1170)
     yield games.Step("get", 1170)
 

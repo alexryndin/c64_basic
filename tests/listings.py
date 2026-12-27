@@ -90,9 +90,9 @@ def disk(name, path, prg):
     return stem, image
 
 
-def play(rom, image, stem):
+def play(rom, image, stem, limit=LIMIT):
     """Run until the next question or the end; answer; repeat. Return the stops."""
-    machine = Machine(rom, disk=image, keybuf='load"*",8\\nrun\\n', limit=LIMIT,
+    machine = Machine(rom, disk=image, keybuf='load"*",8\\nrun\\n', limit=limit,
                       log=OUT / f"{stem}-{rom or 'stock'}.log")
     input_pc, get_pc = symbol(rom, "input"), symbol(rom, "get")
     end_pc, error_pc = symbol(rom, "endcon"), symbol(rom, "error")
@@ -151,14 +151,10 @@ def compare(text, stock, native):
     timed = False
     # A program that never ends asks as many questions as fit into the time:
     # the faster machine gets further. Compare the questions both reached.
-    # Stock running out of time only means it is the slower machine; the
-    # native one running out of time while stock finished stays a difference.
-    limited = [bool(s) and s[-1][0] == "limit" for s in (stock, native)]
-    stock, native = stock[:-1] if limited[0] else stock, native[:-1] if limited[1] else native
-    if limited[0] and len(native) > len(stock):
-        native = native[:len(stock)]
-    elif all(limited) and len(stock) > len(native):
-        stock = stock[:len(native)]
+    # Never discard an END or error seen on just one machine.
+    if stock and native and stock[-1][0] == native[-1][0] == "limit":
+        count = min(len(stock), len(native)) - 1
+        stock, native = stock[:count], native[:count]
     if [kind for kind, _, _ in stock] != [kind for kind, _, _ in native]:
         return "DIFF", "stock %s, native %s" % (" ".join(k for k, _, _ in stock)[:60],
                                                 " ".join(k for k, _, _ in native)[:60])
@@ -190,6 +186,13 @@ def run(item):
         return name, path.name, "SKIP", f"petcat: {str(error).strip()[-80:]}"
     try:
         stock, native = play("", image, stem), play("native", image, stem)
+        # A run may finish just beyond the cut-off (e.g. p0016). Give the
+        # slower run one more chance to reach the same end or input count.
+        if (stock[-1][0] == "limit") != (native[-1][0] == "limit"):
+            if stock[-1][0] == "limit":
+                stock = play("", image, stem, 2 * LIMIT)
+            else:
+                native = play("native", image, stem, 2 * LIMIT)
     except Exception as error:           # emulator died, monitor problem, ...
         return name, path.name, "ERROR", repr(error)[:150]
     verdict, detail = compare(text, stock, native)

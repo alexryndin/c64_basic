@@ -44,10 +44,20 @@ def play(rom, disk, samples=None):
         m.keys(b"1")
         m.until(0x0c9f)  # return from the TI$ setter at $A9E3
         assert m.memory(0xa0, 0xa2) == bytes(3)
-        m.until(0x0c27, skip=40)  # same iteration of the game's delay loop
-        cave = m.screen_snapshot(OUT / f"{name}-game.bin", "WWWWW")
+        # Compare at the input loop, past the delay after drawing the cave.
+        # Dig down, move left, place a ladder and step off it to the right.
+        screens = [intro, menu]
+        for stage, key in (("cave", b"S"), ("down", b"A"), ("left", b" "),
+                           ("ladder", b"D"), ("right", None)):
+            m.until(0x24ce)  # joystick poll
+            m.until(0x1379)  # GETIN
+            screens.append(m.screen_snapshot(OUT / f"{name}-{stage}.bin", "WWWWW"))
+            if key:
+                m.keys(key)
+        assert screens[2][0][4:8] == b"=:99" and screens[-1][0][4:8] == b"=:98"
+        assert screens[-1][0][5*40+32:5*40+34] == b"=^", name
         m.check_replay()
-        return (intro, menu, cave), m.samples
+        return screens, m.samples
 
 
 def compare():
@@ -55,9 +65,9 @@ def compare():
     disk = games.disk_image(NAME)
     stock, samples = play("", disk)
     native, _ = play("native", disk, samples)
-    for i, stage in enumerate(("intro", "menu", "cave")):
-        assert stock[i] == native[i], f"MineCave differs at {stage}, see {OUT}"
-    print(f"MineCave BASIC-BOSS: 3 screens identical, {len(samples['clock'])} clock reads replayed")
+    for i, (left, right) in enumerate(zip(stock, native, strict=True)):
+        assert left == right, f"MineCave differs at stop {i}, see {OUT}"
+    print(f"MineCave BASIC-BOSS: {len(stock)} screens identical, {len(samples['clock'])} clock reads replayed")
 
 
 TESTS = [compare]

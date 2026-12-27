@@ -203,7 +203,8 @@ if __name__ == "__main__":
     wanted = sys.argv[1:]
     todo = [item for item in listings() if not wanted or any(part in item[1].name for part in wanted)]
     OUT.mkdir(parents=True, exist_ok=True)
-    print(f"{len(todo)} listings on stock and native ROM pairs, {LIMIT} s each at most", flush=True)
+    print(f"{len(todo)} listings on stock and native ROM pairs, {LIMIT} s per run, "
+          f"{2 * LIMIT} s on a one-sided timeout retry", flush=True)
     # Forked workers share the emulator settings and the build directory.
     with get_context("fork").Pool(8) as pool:
         results = pool.map(run, todo, chunksize=1)

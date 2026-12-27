@@ -1,4 +1,4 @@
-"""EgonOlsen71's MOSpeed games: compare the first screen waiting for input.
+"""EgonOlsen71's MOSpeed games: compare the first screen and read a key.
 
 The BASIC stubs launch a decompressor. Break at the call to GETIN in the
 running program; offsets in the packed file are not execution addresses.
@@ -57,6 +57,14 @@ def play(rom, image, program, stop, text, samples=None):
         m.until(stop)
         assert m.memory(stop, stop+2) == b"\x20\xe4\xff", program
         screen = m.screen_snapshot(prefix.with_suffix(".bin"), text)
+        # Vittorio used to hang with KERNAL switched out after the title.
+        # Check the mapped GETIN vector and the return to the game with 'S'.
+        m.cmd("bank cpu")
+        assert m.memory(0xffe4, 0xffe6) == b"\x6c\x2a\x03", program
+        m.cmd("bank ram")
+        m.keys(b"S")
+        returned = m.until(stop + 3)
+        assert " A:53 " in returned, (program, returned[-160:])
         m.check_replay()
         return screen, m.samples
 
@@ -68,7 +76,8 @@ def compare():
         native, _ = play("native", *case, samples=samples)
         name = case[1]
         assert stock == native, f"{name}: screen or colour differs, see {OUT}"
-        print(f"MOSpeed {name}: identical at GETIN, {sum(map(len, samples.values()))} inputs replayed")
+        print(f"MOSpeed {name}: identical screen, GETIN returned 'S', "
+              f"{sum(map(len, samples.values()))} inputs replayed")
 
 
 TESTS = [compare]

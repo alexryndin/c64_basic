@@ -162,6 +162,11 @@ class Session:
             m.attach(FOLDER / "PIRATES2.D64")
         if "GAME DISK SIDE 1" in text:
             m.attach(FOLDER / "PIRATES1.D64")
+        if line in (1420, 2991):
+            # After the duel and at story prompts, line 2991 first
+            # waits for RELEASE. Joystick polling is already enabled
+            # while the window is drawn. Press only in the next loop.
+            m.at_line(2992, address=NEWSTT)
         self.fire()
 
     def fire(self):

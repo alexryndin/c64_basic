@@ -4,7 +4,9 @@ Every listing is tokenized, put on a disk and run with one generic sequence
 of answers: `1` RETURN for INPUT and a space for GET. Compare screen,
 program text, variables, arrays and strings at every common stop. Report
 matching BASIC errors separately. For clock and hardware random inputs,
-report state differences even if the sequence of stops is identical.
+report state differences even if the sequence of stops is identical. In
+p0151.bas the VIC-II sprite collision latch determines the next GET line;
+compare a fixed number of inputs with that hardware read replayed.
 
 usage: python3 tests/listings.py [fragment of a listing's name ...]
 """
@@ -90,7 +92,7 @@ def disk(name, path, prg):
     return stem, image
 
 
-def play(rom, image, stem, limit=LIMIT):
+def play(rom, image, stem, limit=LIMIT, collisions=None):
     """Run until the next question or the end; answer; repeat. Return the stops."""
     machine = Machine(rom, disk=image, keybuf='load"*",8\\nrun\\n', limit=limit,
                       log=OUT / f"{stem}-{rom or 'stock'}.log")
@@ -99,6 +101,13 @@ def play(rom, image, stem, limit=LIMIT):
     kinds = {input_pc: "input", get_pc: "get", end_pc: "end", error_pc: "error"}
     stops = []
     try:
+        if collisions is not None:
+            # Stop after LDA (POKER),Y and before TAY in PEEK. Record
+            # only $D01E, leaving every other PEEK and RND(1) independent.
+            machine.sources["collision"] = symbol(rom, "getcon") + 2
+            machine.conditions["collision"] = "(@ram:$14 == $1e) && (@ram:$15 == $d0)"
+            if rom:
+                machine.replay = {"collision": iter(collisions)}
         for _ in range(QUESTIONS):
             dump = OUT / f"{stem}-{rom or 'stock'}.bin"
             try:
@@ -115,6 +124,11 @@ def play(rom, image, stem, limit=LIMIT):
             if kind not in ("input", "get"):
                 break
             machine.keys(b"1\r" if kind == "input" else b" ")
+        if collisions is not None:
+            if rom:
+                machine.check_replay()
+            else:
+                collisions.extend(machine.samples["collision"])
     finally:
         machine.close()
     return stops
@@ -185,6 +199,19 @@ def run(item):
     except ValueError as error:
         return name, path.name, "SKIP", f"petcat: {str(error).strip()[-80:]}"
     try:
+        if name == "c64-listings" and path.name == "p0151.bas":
+            # At different CPU speeds the same sprites can collide one
+            # poll earlier. Run to the same input count, including restarts.
+            collisions = []
+            stock = play("", image, stem, 3 * LIMIT, collisions)
+            native = play("native", image, stem, 3 * LIMIT, collisions)
+            if any(len(stops) != QUESTIONS or any(k != "get" for k, _, _ in stops)
+                   for stops in (stock, native)):
+                return name, path.name, "DIFF", f"expected {QUESTIONS} GETs on both machines"
+            verdict, detail = compare(text, stock, native)
+            if verdict == "SAME":
+                return name, path.name, "REPLAY", f"{QUESTIONS} stops matched with {len(collisions)} VIC-II reads"
+            return name, path.name, verdict, detail
         stock, native = play("", image, stem), play("native", image, stem)
         # A run may finish just beyond the cut-off (e.g. p0016). Give the
         # slower run one more chance to reach the same end or input count.
@@ -215,7 +242,8 @@ if __name__ == "__main__":
             print(f"{verdict:7} {name}/{listing:24} {detail}")
     same, timing = counts.get("SAME", 0), counts.get("TIMING", 0)
     print(", ".join(f"{count} {verdict}" for verdict, count in sorted(counts.items())))
-    print(f"{same} matched at the common stops, {counts.get('SAME_ERROR', 0)} matched up to a BASIC error, "
+    print(f"{same} matched at the common stops, {counts.get('REPLAY', 0)} matched with replay, "
+          f"{counts.get('SAME_ERROR', 0)} matched up to a BASIC error, "
           f"{timing} timing-dependent ones matched only the stops, {counts.get('SKIP', 0)} could not be "
           f"tokenized, {counts.get('NOCHECK', 0)} had no common stops within the time limit")
     sys.exit(1 if counts.get("DIFF") or counts.get("ERROR") else 0)

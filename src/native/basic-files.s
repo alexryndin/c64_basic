@@ -1,3 +1,23 @@
+; Let JSR push the SYS return address before loading the user registers.
+;@ csys csave
+csys jsr frmnum
+    jsr getadr
+    jsr syscall
+    php
+    sta sareg
+    stx sxreg
+    sty syreg
+    pla
+    sta spreg
+    rts
+syscall lda spreg
+    pha
+    lda sareg
+    ldx sxreg
+    ldy syreg
+    plp
+    jmp (linnum)
+
 ; SETLFS and OPEN share the optional parameter parser. Preserve each call
 ; to SETLFS: an omitted parameter leaves the previous defaults in force.
 ;@ plsv paoc15
@@ -17,7 +37,8 @@ plsv lda #0
     jmp $ffba
 paoc lda #0
     jsr $ffbd
-    jsr paoc32
+    ; GETBYT and FRMEVL both fetch the expression themselves. They
+    ; reject an empty field, including a trailing comma, via SYNCHR.
     jsr getbyt
     stx andmsk
     txa
@@ -36,21 +57,16 @@ setspec jsr $ffba
     lda andmsk
     jsr $ffba
     jsr paoc20
-    jsr paoc30
-    bne paoc15
+    jsr chkcom
+    jmp paoc15
 optional jsr chrgot
     beq skiparg
-    jsr paoc30
-    jmp getbyt
+    jmp combyt
 paoc20 jsr chrgot
     bne paocx
 skiparg pla
     pla
 paocx rts
-paoc30 jsr chkcom
-paoc32 jsr chrgot
-    bne paocx
-    jmp snerr
 defaultdev ldx #1
     ldy #0
     jmp $ffba

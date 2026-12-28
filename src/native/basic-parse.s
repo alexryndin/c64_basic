@@ -45,23 +45,32 @@ decsafe pha
 :   jmp chrget
 numoverflow jmp fcerr
 
-; Share the jump to ERROR with division by zero just before FDIV.
-; VAL calls FIN at $B7DA with a saved string terminator on the stack.
-; Let VAL restore it and return zero on malformed or overflowing hex.
-; Discard JSR PARSE_HEX, then check both bytes of FIN's return address.
-; All other callers abort to ERROR, which resets the processor stack.
+; Discard JSR PARSE_HEX, then check both bytes of FIN's return
+; address. NUMINS handles READ, INPUT, INPUT# and GET.
 ;@ fdiv fdiv
 number_error pla
+    .assert <(numins+2) <> <(val_return-1), lderror, "ambiguous FIN caller"
     pla
     pla
+    cmp #<(numins+2)
+    beq @input
     cmp #<(val_return-1)
-    bne numerr
+    bne @error
     pla
     eor #>(val_return-1)
-    bne numerr
+    bne @error
     ; A = 0 and carry set, exactly as if CHRGOT had found the end
     ; of the string. FIN clears the entire partial result before returning.
     jmp val_call
+@input pla
+    eor #>(numins+2)
+    bne @error
+    ; V2 assigns zero even to an existing variable before rejecting
+    ; a non-numeric field. A=0, C=1, as for the VAL case above.
+    jsr fin
+    jsr store_input
+    jmp trmnok                  ; use V2's normal bad-field handler
+@error jmp error
 
 ; CHRGET marks digits with carry clear. Only the first character after
 ; an optional sign may start a hex literal. FINC re-enters at FIN1 after
@@ -118,7 +127,8 @@ finc jsr chrget
     bcs fin1
 
 ;@ finedg finedg
-basic_hex jsr parse_hex
+basic_hex ldy #16
+hex_value jsr parse_hex
     lda facmo
     sta facho
     ldx #$90                    ; unsigned magnitude: $FFFF is 65535

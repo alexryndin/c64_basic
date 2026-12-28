@@ -66,6 +66,10 @@ def serial_disk():
     _, screen = run('10 OPEN 3,8,3,"HEX,S,W":PRINT#3,"-$FF,+$10,$FFFF":CLOSE3\n'
                     '20 OPEN 4,8,4,"HEX,S,R":INPUT#4,A,B,C:CLOSE4:PRINT A;B;C\nRUN\n', **args)
     assert "RUN -255 16 65535 READY." in " ".join(screen.split()), screen
+    for i, field in enumerate(('"$G"', '"$10000"', '"$C"+CHR$(150)')):
+        _, screen = run(f'10 OPEN 3,8,3,"BAD{i},S,W":PRINT#3,{field}:CLOSE3\n'
+                        f'20 OPEN 4,8,4,"BAD{i},S,R":INPUT#4,A:CLOSE4:PRINT A\nRUN\n', **args)
+        assert "?FILE DATA ERROR IN 20" in " ".join(screen.split()), screen
     _, screen = run('10 PRINT "TEST"\nSAVE"TEST",8\nVERIFY"TEST",8\n'
                     '10 PRINT "OOPS"\nVERIFY"TEST",8\n', **args)
     assert "VERIFYING OK" in " ".join(screen.split()), screen

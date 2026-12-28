@@ -349,6 +349,14 @@ def check_hex(extension="native"):
     text = " ".join(screen.split())
     assert text.count("RUN 0 0 0 0 -255 16 12 255 READY.") == 2, text
     assert 'LIST 10 PRINT VAL("$");VAL("$10000");' in text, text
+    # $96 expands to DEF only in tokenized expressions. In PETSCII it
+    # ends the numeric prefix, including after a valid four-digit value.
+    _, screen = run('10 X$=CHR$(150):PRINT VAL("$"+X$);VAL("$"+X$+"0");VAL("$C"+X$)\n'
+                    '20 PRINT VAL("-$FF"+X$);VAL("$FFFF"+X$);VAL("$CDEF");$CDEF\n'
+                    '30 INPUT A:PRINT A\nRUN\n$G\n-$DEF\n', extension=extension)
+    text = " ".join(screen.split())
+    assert "RUN 0 0 12 -255 65535 52719 52719" in text, text
+    assert "?REDO FROM START ? -$DEF -3567 READY." in text, text
     for literal, error in [("$", "SYNTAX"), ("$G", "SYNTAX"), ("$10000", "ILLEGAL QUANTITY"),
                            ("$100DEF", "ILLEGAL QUANTITY"), ("$1000DEF", "ILLEGAL QUANTITY")]:
         _, screen = run(f'10 PRINT {literal}\nRUN\n', extension=extension)

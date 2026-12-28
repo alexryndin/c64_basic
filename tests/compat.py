@@ -28,6 +28,8 @@ cases = [
     '10 FOR I=1 TO 5:PRINT I;:NEXT\n20 PRINT "END"\n15 PRINT "TEST"\n'
     '10 PRINT "REPLACE"\n15\nLIST\nRUN\n',
     '10 OPEN 1,3:PRINT#1,"SCREEN":CLOSE 1:PRINT "OK"\nRUN\n',
+    'OPEN\nOPEN 1,\nOPEN 1,3,\nOPEN 1,3,2,\nCLOSE\n',
+    'OPEN 1,3,:PRINT 42\nSAVE"ABC",\nVERIFY"B",8,\n',
     # CHKOUT can clobber A. PRINT must still see the first separator or
     # formatting token, as well as the end-of-statement flag for PRINT#1.
     '10 OPEN 1,3:PRINT#1,TAB(9);"HERE":PRINT#1,SPC(5)"OK"\n'
@@ -50,9 +52,19 @@ cases = [
     # directly, independent of LIST and BASIC's error message path.
     'POKE780,128:POKE781,1:SYS48589\nPOKE780,255:POKE781,255:SYS48589\n',
     '10 S=5:STOP\n20 PRINT "FINISH";S:END\nRUN\nCONT\n',
+    '10 GOSUB 100:PRINT "DONE":END\n100 STOP\n110 PRINT "CONT":RETURN\nRUN\nCONT\n',
     '10 PRINT "X":REM ABC:PRINT 2\n63999 PRINT "HELLO"\nLIST\nRUN\n64000 PRINT 1\n',
     '65535 PRINT 1\n65536 PRINT 2\n99999 PRINT 3\nLIST\n',
     '10 INPUT "PROMPT";A$,N:PRINT A$,N\nRUN\nXYZ,42\n',
+    # A bad field must take the caller's normal error path. INPUT repeats
+    # the whole prompt; READ reports the DATA line, not the READ line.
+    '10 INPUT A,B:PRINT A;B\nRUN\n1,$G\n2,3\n',
+    '10 INPUT A:PRINT A\nRUN\n$\n-$\n+$G\n$10000\n42\n',
+    '10 DATA 1,$G\n20 READ A,B\nRUN\n',
+    '10 DATA $10000\n20 X=123:READ X\nRUN\nPRINT X\n',
+    '10 A%=123:INPUT A%:PRINT A%\nRUN\n$   \n\nPRINT A%\n',
+    # Inject a PETSCII $96 immediately after $ in the DATA field.
+    '10 DATA $F\n20 READ X:PRINT X\nPOKE2056,150\nRUN\n',
     '10 PRINT 1E-36;INT(-1E-37);INT(-1E-38);INT(1E-35);1.23456789E38\nRUN\n',
     'PRINT 2^(-127.5)+3;EXP(-88.5)+4;2^(-127);2^(-128);EXP(-89)\n',
     'PRINT 3=-(-3);A(1)=0;2^3^2;(2^3)^2;2^(3^2);0^0\n',
@@ -73,6 +85,20 @@ cases = [
     '10 POKE49152,2:WAIT49152,2:WAIT49152,1,1:PRINT PEEK(49152)\nRUN\n',
     # USR returns the FAC unmodified. Call it with a nested argument.
     '10 POKE49152,96:POKE785,0:POKE786,192:PRINT USR(ABS(-12.5))\nRUN\n',
+    # STA/STX/STY $C100..$C102 / RTS: capture the registers at the
+    # machine-code entry, before the return to BASIC changes them.
+    '10 DATA 141,0,193,142,1,193,140,2,193,96\n'
+    '20 FOR I=0 TO 9:READ A:POKE49152+I,A:NEXT\n'
+    '30 POKE785,0:POKE786,192:X=USR(1)\n'
+    '40 PRINT X;PEEK(49408);PEEK(49409);PEEK(49410)\nRUN\n',
+    # PHP/PLA saves the incoming SYS status; return changed registers and carry.
+    '10 DATA 8,104,141,3,193,169,85,162,100,160,50,56,96\n'
+    '20 FOR I=0 TO 12:READ A:POKE49152+I,A:NEXT\n30 POKE783,35:SYS49152\n'
+    '40 PRINT PEEK(780);PEEK(781);PEEK(782);PEEK(783);PEEK(49411)\nRUN\n',
+    # Force garbage collection while copying substrings across pages.
+    '10 S$="0123456789":FOR I=1 TO 4:S$=S$+S$:NEXT\n'
+    '20 FOR I=0 TO 500:A$=LEFT$(S$,I AND 127):B$=MID$(S$,100,80)\n'
+    '30 C$=RIGHT$(S$,I AND 255):NEXT:PRINT LEN(A$);LEN(B$);LEN(C$);FRE(0)\nRUN\n',
     '10 DIM A$(3):X$="1234567890":S$=X$+X$\n'
     '20 FOR I=0 TO 600:A$(I AND 3)=STR$(I)+S$+S$+S$+S$:NEXT\n'
     '30 PRINT FRE(0);LEN(A$(0));A$(2);S$\nRUN\n',

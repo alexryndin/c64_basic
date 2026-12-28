@@ -201,7 +201,11 @@ getspt ldy #1
     bcs copy
 ; Only descriptors in the variable or array areas need a copy. FREEDESC
 ; returns their fields without changing the stack of temporary strings.
-;@ copy copyc
+; Both paths to DNTCPY have carry clear.
+;@ dntcpy copyc
+dntcpy lda facmo
+    ldy faclo
+    bcc copyc
 copy ldy #0
     lda (facmo),y
     jsr strini
@@ -324,16 +328,31 @@ umlcnt dex
     tay
     rts
 
-;@ cont contrt
+; Preserve carry (STOP versus END) while saving both pointers.
+;@ stopc diris
+stopc bne contrt
+    ldx curlin+1
+    inx
+    beq diris
+    ldx #1
+:   lda txtptr,x
+    sta oldtxt,x
+    lda curlin,x
+    sta oldlin,x
+    dex
+    bpl :-
+
+;@ cont run
+;@ gosub gosub
 cont bne contrt
     ldx #errcn
     ldy oldtxt+1
-    bne :+
-    jmp error
-:   ldx #1
+    beq control_error
+    ldx #1
 :   lda oldtxt,x
     sta txtptr,x
     lda oldlin,x
     sta curlin,x
     dex
     bpl :-
+contrt rts

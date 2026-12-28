@@ -5,8 +5,24 @@ LD := $(BIN)/ld65
 VICE := /usr/share/vice/C64
 
 .PHONY: all bootstrap original prototype size test run compact cartridge demo native test-native run-native benchmark test-games test-pirates test-listings test-replay
+.PHONY: tests test-differential test-colour
 .DELETE_ON_ERROR:
 all: native prototype cartridge size
+
+# Share one ROM build and serialize the suites even under make -j. The
+# games share downloads and the listings runner starts its own VICE pool.
+.NOTPARALLEL: tests
+tests: test demo test-differential benchmark test-games test-replay test-colour test-listings test-pirates
+	@echo "All scheduled suites finished. See listing counts and Pirates! status above."
+
+build/py65/py65-1.2.0.dist-info/METADATA: | build
+	python3 -m pip install --target build/py65 --upgrade py65==1.2.0
+
+test-differential: native build/py65/py65-1.2.0.dist-info/METADATA
+	PYTHONPATH=build/py65 python3 -u tests/differential.py
+
+test-colour: native
+	python3 -u tests/corpus/known-skyscrape-colour.py --check
 
 bootstrap:
 	bash tools/bootstrap.sh

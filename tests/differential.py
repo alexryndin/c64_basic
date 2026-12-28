@@ -1,4 +1,4 @@
-"""Optional py65 comparisons of the two ROM pairs, independent of VICE."""
+"""py65 comparisons of the two ROM pairs, independent of VICE."""
 from itertools import product
 from pathlib import Path
 from random import Random
@@ -57,6 +57,13 @@ def register(rng, maximum):
     if rng.randrange(3) == 0:
         mantissa = mantissa[:rng.randrange(1, 4)].ljust(4, b"\0")
     return bytes([rng.randint(1, maximum), mantissa[0] | 128, *mantissa[1:], mantissa[0]])
+
+
+def integer_fac(value):
+    bits = value.bit_length()
+    exponent = 128 + bits if bits else 0
+    mantissa = (abs(value) << (32 - bits)).to_bytes(4, "big")
+    return bytes([exponent]) + mantissa + bytes([255 if value < 0 else 0])
 
 
 def arithmetic():
@@ -122,6 +129,16 @@ def arithmetic():
                 fac[5] &= 127
             compare(routine, arg, fac, 0)
     print(f"{count} arithmetic and number formatting comparisons OK")
+    # Hex magnitudes can exceed the signed 16-bit range of AND and OR.
+    # Compare both operand orders, including the stock error numbers.
+    limits = (-65535, -32769, -32768, -32767, -257, -256, -255, -128, -2, -1,
+              0, 1, 2, 127, 128, 255, 256, 257, 32766, 32767, 32768, 65535)
+    rng = Random(6510)
+    pairs = list(product(limits, repeat=2))
+    pairs.extend((rng.randint(-32768, 32767), rng.randint(-32768, 32767)) for _ in range(860))
+    for routine, (a, b) in product(("andop", "orop"), pairs):
+        compare(routine, integer_fac(a), integer_fac(b), 0)
+    print(f"{2 * len(pairs)} AND/OR comparisons OK")
 
 
 def external_fac():
@@ -241,14 +258,18 @@ def external_moves():
 def fin():
     """FIN on decimal and exponent forms, with raw and tokenized signs.
     Compare signed hex against the stock conversion of the decimal value."""
-    def parse(machine, text):
+    def parse(machine, text, tokenized=False):
         m = machine.memory
         m[0x73:0x90] = m[0xe3a2:0xe3bf]      # CHRGET and CHRGOT from the KERNAL
         m[0x200:0x280] = bytes(128)
         m[0x200:0x201 + len(text)] = text + b"\0"
-        m[0x7a:0x7c] = b"\0\x02"
-        machine.call("chrgot")
-        error = machine.call("fin")
+        if tokenized:
+            m[0x7a:0x7c] = b"\xff\x01"
+            error = machine.call("neval")
+        else:
+            m[0x7a:0x7c] = b"\0\x02"
+            machine.call("chrgot")
+            error = machine.call("fin")
         return (error, bytes(m[0x61:0x67]), int.from_bytes(m[0x7a:0x7c], "little") - 0x200,
                 bytes(m[0x5d:0x68]))
 
@@ -284,7 +305,7 @@ def fin():
                                 # Lowercase letters are not digits: the literal ends there, as
                                 # FIN ends a decimal number at any other character.
                                 (b"$AbCd", 10, 2), (b"$FFGG", 255, 3)]:
-        error, registers, consumed, _ = parse(native, text)
+        error, registers, consumed, _ = parse(native, text, tokenized=b"\x96" in text)
         assert error is None and registers == fac(value) and consumed == length, (text, registers, consumed)
         count += 1
     # X at the error handler: $0B is ?SYNTAX ERROR, $0E is ?ILLEGAL QUANTITY.
@@ -293,10 +314,63 @@ def fin():
                        (b"-$10000", 0x0e), (b"$\x96\x96", 0x0e), (b"+$", 0x0b),
                        (b"$", 0x0b), (b"$ ", 0x0b), (b"$$", 0x0b), (b"$G", 0x0b),
                        (b"$.5", 0x0b), (b"$fffe", 0x0b)]:
-        actual, _, _, _ = parse(native, text)
+        actual, _, _, _ = parse(native, text, tokenized=b"\x96" in text)
         assert actual == code, (text, actual)
         count += 1
-    print(f"{count} FIN conversions (decimal, exponent, tokenized and hex) OK")
+    print(f"{count} FIN/NEVAL conversions (decimal, exponent, tokenized and hex) OK")
+
+
+def hex_range():
+    """NEVAL reads tokenized expressions; FIN reads signed text."""
+    machine = Machine("native")
+    m = machine.memory
+    m[0x73:0x90] = m[0xe3a2:0xe3bf]
+    for value in range(65536):
+        digits = f"${value:04X}".encode()
+        for entry, literal in (("neval", digits.replace(b"DEF", b"\x96")), ("fin", b"-" + digits)):
+            m[0x200:0x201 + len(literal)] = literal + b","
+            m[0x14:0x16] = b"\xad\xde"        # pending POKE address
+            m[0x61:0x68] = b"\xff" * 7
+            m[0x70] = 0xff
+            if entry == "neval":
+                m[0x7a:0x7c] = b"\xff\x01"
+            else:
+                m[0x7a:0x7c] = b"\0\x02"
+                machine.call("chrgot")
+            assert machine.call(entry) is None, (entry, literal)
+            expected = integer_fac(-value if entry == "fin" else value)
+            assert m[0x61:0x67] == expected and m[0x70] == 0, (entry, literal, m[0x61:0x67])
+            assert m[0x7a:0x7c] == bytes([len(literal), 2]) and m[0x14:0x16] == b"\xad\xde", literal
+    print("131072 hex conversions: $0000..$FFFF in expressions and signed text OK")
+
+
+def hex_val():
+    # $B7B5: VAL with the length in A and the string address in INDEX1.
+    # The byte just past the string is temporarily overwritten, including
+    # when it falls on the next page. Use a valid hex digit as that byte.
+    machine = Machine("native")
+    m = machine.memory
+    m[0x73:0x90] = m[0xe3a2:0xe3bf]
+    fields = [(b"$", 0), (b"-$G", 0), (b"$10000", 0), (b"+$FFF00", 0),
+              (b"$\x96", 0), (b"$C\x96", 12), (b"-$FF\x96", -255), (b"+$DEF", 3567),
+              (b"$" + b"0" * 250 + b"FFFF", 65535), (b"-$" + b"0" * 248 + b"10000", 0),
+              (b"-$" + b"0" * 249 + b"8000", -32768)]
+    cases = list(product(fields, (0x4000, 0x40fc, 0x40ff, 0x4101)))
+    for sign, value in product((b"", b"+", b"-", b" - "),
+                               (0, 1, 9, 10, 15, 16, 255, 256, 0xdef, 0x7fff, 0x8000, 0xffff)):
+        text = sign + f"${value:X}".encode()
+        cases.append(((text, -value if b"-" in sign else value), 0x40ff))
+    for (field, expected), start in cases:
+        text = field + b"F:"
+        region = slice(start, start + len(text))
+        m[region] = text
+        m[0x22:0x24] = start.to_bytes(2, "little")
+        m[0x7a:0x7c] = b"\xff\x08"
+        machine.cpu.a = len(field)
+        assert machine.call(0xb7b5) is None, (field, start)
+        assert m[region] == text and m[0x7a:0x7c] == b"\xff\x08", (field, start)
+        assert m[0x61:0x67] == integer_fac(expected), (field, start)
+    print(f"{len(cases)} VAL checks including signs, page crossings and 255-byte strings OK")
 
 
 if __name__ == "__main__":
@@ -306,3 +380,5 @@ if __name__ == "__main__":
     memory_moves()
     external_moves()
     fin()
+    hex_val()
+    hex_range()

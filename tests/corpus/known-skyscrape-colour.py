@@ -15,6 +15,7 @@ timing of the run) the two machines can store different values: e.g. $f2 (bytes
 88 72 00 00 00) and $02. Both still draw the same colour.
 
 Usage: python3 tests/corpus/known-skyscrape-colour.py   (exit status 1 when the ROM pairs differ)
+With --check, allow only a difference in the high nibble of the byte stored in OC.
 Dumps are written to build/known/skyscrape-colour/.
 """
 import sys
@@ -50,14 +51,14 @@ def skyscrape_state(ram, name):
 games.state = skyscrape_state
 
 
-def scalars(ram):
-    start, end = int.from_bytes(ram[45:47], "little"), int.from_bytes(ram[47:49], "little")
-    table = {}
-    for i in range(start, end - 6, 7):
-        name, kind = ram[i:i + 2], ram[i + 1] & 0xC0
-        text = chr(name[0]) + (chr(name[1] & 0x7F) if name[1] & 0x7F > 0x40 else "")
-        table[text + ("%" if kind == 0xC0 else "$" if kind == 0x80 else "")] = ram[i + 2:i + 7]
-    return table
+def packed(value):
+    bits = value.bit_length()
+    if not bits:
+        return bytes(5)
+    return bytes([128 + bits]) + ((value << (32 - bits)) & 0x7fffffff).to_bytes(4, "big")
+
+
+COLOUR = {packed(value): value & 15 for value in range(256)}
 
 
 def climb():
@@ -78,19 +79,27 @@ def custom():
     out = Path("build/known/skyscrape-colour")
     out.mkdir(parents=True, exist_ok=True)
     differs = 0
-    for number, (step, ref, test) in enumerate(zip(steps, expected, actual)):
+    for number, (step, ref, test) in enumerate(zip(steps, expected, actual, strict=True)):
         (out / f"stock-{number}.bin").write_bytes(ref)
         (out / f"native-{number}.bin").write_bytes(test)
         left, right = games.state(ref, NAME), games.state(test, NAME)
         bad = [region for region in left if left[region] != right[region]]
         print(f"stop {number}: {step.routine} line {step.line}: " + ("same" if not bad else "DIFFERS in " + ", ".join(bad)))
-        if "variables" in bad:
-            a, b = scalars(ref), scalars(test)
-            for key in sorted(set(a) | set(b)):
-                if a.get(key) != b.get(key):
-                    print(f"  variable {key}: stock {a.get(key, '-').hex(' ')}  native {b.get(key, '-').hex(' ')}")
+        if bad:
+            assert bad == ["variables"], (number, bad)
+            a, b = left["variables"], right["variables"]
+            assert len(a) == len(b)
+            for i in range(0, len(a), 7):
+                if a[i:i+7] != b[i:i+7]:
+                    assert a[i:i+2] == b[i:i+2] == b"OC", (number, i)
+                    x, y = a[i+2:i+7], b[i+2:i+7]
+                    assert x in COLOUR and y in COLOUR and COLOUR[x] == COLOUR[y], (number, x, y)
+                    print(f"  OC: stock {x.hex(' ')}  native {y.hex(' ')}; colour {COLOUR[x]}")
         differs += bool(bad)
-    raise SystemExit(1 if differs else 0)
+    if "--check" in sys.argv:
+        print(f"Skyscrape64: {len(steps)} stops OK, {differs} open-bus differences")
+    elif differs:
+        raise SystemExit(1)
 TESTS = [custom]
 
 

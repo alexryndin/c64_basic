@@ -196,9 +196,12 @@ fingo lda fundsp-onefun-onefun+256,y
     sta jmper+1
     lda fundsp-onefun-onefun+257,y
     sta jmper+2
+    ; USR is the only function vectored through RAM ($0310). Pass
+    ; the V2 dispatch registers on to the user's machine code.
+    bpl :+
     ldy #0
     txa
-    jmp jmper
+:   jmp jmper
 
 ;@ leftd rleft
 subargs lda facmo+1
@@ -230,7 +233,16 @@ subclose jsr chkcls
     jmp fingo
 leftd cmp (dscpnt),y
     tya
-;@ rightd len
+; STRSPA already saved the requested length in DSCTMP. Advance INDEX
+; from the original string to the substring after any garbage collection.
+;@ rleft3 len
+rleft3 jsr strspa
+    jsr freedesc
+    pla
+    jsr stepdesc
+    lda dsctmp
+    jsr movdo
+    jmp putnew
 rightd clc
     sbc (dscpnt),y
     eor #255

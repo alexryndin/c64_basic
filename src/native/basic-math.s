@@ -194,7 +194,7 @@ signs eor argsgn
 ; after eight steps, or after just two steps for the guard byte.
 ;@ fdiv fdivt
 dv0err ldx #errdvo
-numerr jmp error
+    jmp error
 fdiv jsr conupk
 ;@ fdivt movfr
 fdivt beq dv0err

@@ -457,6 +457,7 @@ number:
     .byte $2c                   ; skip LDY #16
 hex:
     ldy #16
+prefixed:
     jsr chrget
 init_number:
     sty base
@@ -471,6 +472,10 @@ init_number:
     ; Reject a nonzero high byte before overwriting it ($100DEF).
     cmp #$96
     bne @normal
+    ; Only an expression passes tokens. FIN on its own, the assembler,
+    ; VAL and numeric input read ordinary PETSCII.
+    bit base
+    bpl @end
     ldy value+1
     bne @overflow
     lda value

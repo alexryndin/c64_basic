@@ -60,6 +60,19 @@ cases = [
     '10 PRINT "X"\n20 PRINT "Y"\n30 PRINT "Z"\nLIST 10-20\nLIST -20\nLIST 20-\n',
     '10 A%=-32768:B%=32767:PRINT A%;B%;NOT B%;A% OR 3;B% AND 255\nRUN\n',
     '10 PRINT 32768;65535;65536;99999999.9;999999999;1E9;1E-3;1E-2\nRUN\n',
+    'PRINT 999999999.25;999999999.5;999999999.75;-999999999.5\n',
+    # VAL restores the byte after the string and stores an ordinary zero
+    # even if some hex digits had already been accumulated.
+    '10 A=VAL("$1FFFF"):B=VAL("-$ABCDEF"):C=VAL("$G"):PRINT A;B;C\nRUN\nLIST\n',
+    '10 DIM A$(1,2,3),B%(3,2,1):B%(3,2,1)=2\n'
+    '20 A$(1,B%(3,2,1),3)="A"+"BC":B$=A$(1,2,3):A$(1,2,3)="XX"\n'
+    '30 PRINT MID$(B$,LEN(A$(1,2,3)),LEN(RIGHT$(B$,1)));B$;FRE(0)\nRUN\n',
+    '10 A$="ABC":B$=RIGHT$(A$,2)+LEFT$(A$,2):C$=A$+MID$(B$,2)\n'
+    '20 D$=LEFT$(C$,3)+B$:PRINT FRE(0);A$;B$;C$;D$\nRUN\n',
+    '10 A=32767:B=-32768:PRINT A OR B;A AND B;(-3 OR 4) AND -2\nRUN\n',
+    '10 POKE49152,2:WAIT49152,2:WAIT49152,1,1:PRINT PEEK(49152)\nRUN\n',
+    # USR returns the FAC unmodified. Call it with a nested argument.
+    '10 POKE49152,96:POKE785,0:POKE786,192:PRINT USR(ABS(-12.5))\nRUN\n',
     '10 DIM A$(3):X$="1234567890":S$=X$+X$\n'
     '20 FOR I=0 TO 600:A$(I AND 3)=STR$(I)+S$+S$+S$+S$:NEXT\n'
     '30 PRINT FRE(0);LEN(A$(0));A$(2);S$\nRUN\n',

@@ -132,31 +132,8 @@ def basic(text):
         ("iodone lda channl", "iodone"),
         ("neval lda #0|sta valtyp", "neval ldx #0|stx valtyp"),
         ("eval2 jsr isletc|bcc *+5|jmp isvar", "eval2 jsr isletc|bcs isvar"),
-        ("cmp #pi|bne qdot", "cmp #pi|bne nonpi"),
-        # A $ selects the hex parser. The carry with which CHRGET marks
-        # digits survives STY/DEX, so the digit path is taken first and
-        # CMP may destroy the flag. The leading sign is tested for +
-        # first: a minus stores SGNFLG (X = $FF) and falls into FINC.
-        ("bpl finzlp|bcc findgq|cmp #'-'|bne qplus|stx sgnflg|beq finc|qplus cmp #'+'|bne fin1|finc jsr chrget",
-         "bpl finzlp|bcc findig|cmp #'$'|bne :+|jmp basic_hex|: "
-         "cmp #'+'|beq finc|cmp #'-'|bne fin1|stx sgnflg|finc jsr chrget"),
-        # The exponent sign is a token in program text ($AA/$AB) and a
-        # character in direct mode. Both spellings are needed. A minus
-        # token falls through with carry set for ROR EXPSGN.
-        # The decimal point is toggled inside FIN1: after the second one
-        # CMP #'E' ends the number. TENEXP is loaded before the sign
-        # test, so a negative exponent is negated in place and falls
-        # into FINE1 without a JMP.
-        ("fin1 cmp #'.'|beq findp|cmp #'E'|bne fine|jsr chrget|bcc fnedg1|"
-         "cmp #minutk|beq finec1|cmp #'-'|beq finec1|cmp #plustk|beq finec|cmp #'+'|beq finec|bne finec2|"
-         "finec1 ror expsgn|finec jsr chrget|fnedg1 bcc finedg|"
-         "finec2 bit expsgn|bpl fine|lda #0|sec|sbc tenexp|jmp fine1|"
-         "findp ror dptflg|bit dptflg|bvc finc|fine lda tenexp",
-         "fin1 cmp #'.'|bne :+|ror dptflg|bit dptflg|bvc finc|: "
-         "cmp #'E'|bne finec2|jsr chrget|bcc finedg|"
-         "cmp #'+'|beq finec|cmp #plustk|beq finec|cmp #'-'|beq finec1|cmp #minutk|bne finec2|"
-         "finec1 ror expsgn|finec jsr chrget|bcc finedg|"
-         "finec2 lda tenexp|bit expsgn|bpl fine1|eor #$ff|clc|adc #1"),
+        ("cmp #pi|bne qdot", "cmp #'$'|beq eval1|cmp #pi|bne qdot"),
+        ("jsr fin|pla|ldy #0|sta (index2),y", "val_call: jsr fin|val_return pla|ldy #0|sta (index2),y"),
         ("ora #128|sta subflg|jsr ptrgt2", "tax|ora #128|sta subflg|sta varnam|txa|jsr ptrgt2"),
         ("inloop jsr getdest|lda txtptr|ldy txtptr+1|sta vartxt|sty vartxt+1|ldx inpptr|ldy inpptr+1|stx txtptr|sty txtptr+1|jsr chrgot",
          "inloop jsr getdest|jsr swapinput"),
@@ -171,13 +148,25 @@ def basic(text):
          "strtxt jsr getstr|jsr strlit"),
         ("eval jmp (ieval)", "getstr lda txtptr|ldy txtptr+1|adc #0|bcc :+|iny|: rts|eval jmp (ieval)"),
         ("jsr fout|jsr strlit|jsr strprt", "jsr fout|jsr strout"),
+        # A semicolon is the common PRINT separator. TAB and SPC still
+        # reach TABER with carry set and clear respectively.
+        ("cmp #tabtk|beq taber|cmp #spctk|clc|beq taber|cmp #44|beq comprt|cmp #59|beq notabr",
+         "cmp #59|beq notabr|cmp #tabtk|beq taber|cmp #spctk|clc|beq taber|cmp #44|beq comprt"),
         ("jsr iodone|jmp data", "jsr iodone|nodata jmp data"),
         # Share common parser sequences. CHRGET returns carry clear for a digit.
         ("jsr chrget|jsr linget", "jsr linenum"),
         ("linget ldx #0", "linenum jsr chrget|linget ldx #0"),
-        ("sec|lda curlin|sbc linnum|lda curlin+1", "lda curlin|cmp linnum|lda curlin+1"),
+        # A backwards GOTO searches from TXTTAB and needs no scan to
+        # the end of the current line. Only forward jumps use REMN's Y.
+        ("jsr remn|sec|lda curlin|sbc linnum|lda curlin+1|sbc linnum+1|bcs luk4it",
+         "lda curlin|cmp linnum|lda curlin+1|sbc linnum+1|bcs luk4it|jsr remn"),
         # AYINT exits through QINT, which returns Y=0 even for zero.
         ("jsr round|jsr ayint|ldy #0|lda facmo", "jsr round|jsr ayint|lda facmo"),
+        # GETNUM and COMBYT end in GETBYT: Y is zero and Z reflects the
+        # next character. WAIT defaults its optional XOR mask to zero.
+        ("poke jsr getnum|txa|ldy #0", "poke jsr getnum|txa"),
+        ("stx andmsk|ldx #0|jsr chrgot|beq stordo|jsr combyt|stordo stx eormsk|ldy #0",
+         "stx andmsk|sty eormsk|beq waiter|jsr combyt|stx eormsk"),
         ("cpx #$80|beq fout37|bcs fout7", "cpx #$81|bcs fout7"),
         ("bne getagn|jsr datan|jmp addon", "bne getagn|beq nodata"),
         ("txs|jsr chrgot|cmp #44", "txs|jsr iscomma"),
@@ -215,6 +204,8 @@ def basic(text):
         ("notop jsr ayint", "equal lda #$b2|bne synchr|notop jsr ayint"),
         # Both CAT and LEFT$/MID$/RIGHT$ free the descriptor in DSCPNT.
         ("lda dscpnt|ldy dscpnt+1|jsr fretmp", "jsr freedesc"),
+        ("jsr movins|jsr freedesc|jsr movdo|lda strng1|ldy strng1+1|jsr fretmp",
+         "jsr movins|jsr movdo|jsr freedesc|jsr movdo|jsr movins"),
         ("movins lda strng1", "freedesc lda dscpnt|ldy dscpnt+1|jmp fretmp|movins lda strng1"),
         ("bne bserr|jmp getdef", "bne bserr|beq getdef"),
         # REASON (first dimension) and UMULT (later ones) both clear
@@ -223,15 +214,9 @@ def basic(text):
         ("inlpn1 lda curtol+1|ora curtol|clc", "inlpn1 lda curtol+1|ora curtol"),
         # A positive decimal position starts directly with a digit.
         ("stx deccnt|txa|beq fout39|bpl fout8", "stx deccnt|dex|bpl fout8|inx"),
-        # 999999999 is handled like its neighbours: FADDH rounds it to
-        # ...999.5 and QINT truncates back, so the exact match is not needed.
-        ("lda #<n9999|ldy #>n9999|jsr fcomp|beq bigges|bpl fout9",
-         "lda #<nmil|ldy #>nmil|jsr fcomp|bpl fout9"),
-        ("n9999 .byt $9e,$6e,$6b,$27,$fd", ""),
-        # FADD ends with NORMAL's LDY #0 (or MOVFA, entered with Y = 0), so
-        # the zero-page TEMP registers need no high byte after an addition.
+        # POLY1 loads Y=0 for TEMP_F2 after every addition, including
+        # the last. Equal exponents in FADD can themselves leave Y nonzero.
         ("jsr poly1|lda #<tempf1|ldy #>tempf1|jmp fmult", "jsr poly1|lda #<tempf1|jmp fmult"),
-        ("jsr fadd|lda #<tempf2|ldy #>tempf2|dec degree", "jsr fadd|lda #<tempf2|dec degree"),
         # Bias the exponent by 128. $ff is the exceptional case.
         ("lda integr|clc|adc #$81|beq gomldv|sec|sbc #1",
          "lda integr|eor #$80|cmp #$ff|beq gomldv"),
@@ -247,10 +232,10 @@ def basic(text):
         # for MOVFA1 when raising a negative base to an integer power.
         ("jsr fcomp|bne fpwr1|tya|ldy integr", "jsr fcomp|bne fpwr1|ldy integr"),
         # Move the prologue of TAN while keeping its tail at $E2D0.
-        # TANTAIL keeps the sign on the stack and enters SIN1 by a jump, so
-        # the final RTS of POLY returns into TANPRO, where POLY leaves Y = 0.
-        ("sty facsgn|lda tansgn|jsr cosc|lda #<tempf3|ldy #>tempf3|jmp fdiv|cosc pha|jmp sin1",
-         "sty facsgn|jsr tantail|lda #<tempf3|jmp fdiv|tantail lda tansgn|pha|jmp sin1"),
+        # COSC returns from POLY with Y=0. External calls to the tail
+        # must still perform the final division by the cosine.
+        ("sty facsgn|lda tansgn|jsr cosc|lda #<tempf3|ldy #>tempf3|jmp fdiv",
+         "sty facsgn|jmp tantail|tantail lda tansgn|jsr cosc|lda #<tempf3|jmp fdiv"),
         # Keep CHRGET's second SEC: without it SBC #$D0 borrows for every
         # character below '0', and the zero terminator would come back as
         # $FF with carry clear, as if it were a digit.
@@ -310,21 +295,22 @@ BLOCKS = {
     "setend": ("setend", "fndlin"), "shiftr": ("shiftr", "fone"), "swapinput": ("swapinput", "read"),
     "sqr05": ("sqr05", "sqr20"), "logcn2": ("logcn2", "sqr05"), "fr4": ("fr4", "sincon"),
     "conversions": ("conversions", "checkseg"), "accum16": ("accum16", "let"),
+    "fingo": ("fingo", "orop"),
     "bvtrs": ("bvtrs", "conversions"), "backchar": ("backchar", "frmevl"),
     "log2": ("log2", "log"), "inputchan": ("inputchan", "get"), "pi2": ("pi2", "twopi"),
     "n32768": ("n32768", "weights"), "fmaptr": ("fmaptr", "flpint"), "exignt": ("exignt", "tryagn"),
     "negfac": ("negfac", "incfac"), "raddc": ("raddc", "rnd"),
     "rmulc": ("rmulc", "raddc"), "mov3f": ("mov3f", "movfm"),
     "freedesc": ("freedesc", "movins"),
-    "weights": ("weights", "cksma0"), "iscomma": ("iscomma", "snerr"), "n0999": ("n0999", "nmil"),
+    "weights": ("weights", "cksma0"), "iscomma": ("iscomma", "snerr"), "n0999": ("n0999", "n9999"),
     "words": ("words", "fremes"), "fndfor": ("fndfor", "bltu"), "tryagn": ("tryagn", "getdest"),
     "sqr20": ("sqr20", "neghlf"), "neghlf": ("neghlf", "log2"),
     "incfac": ("incfac", "overr"), "tanpro": ("tan", "tantail"),
-    "basic_hex": ("basic_hex", "numins"),
+    "n9999": ("n9999", "nmil"),
 }
 
 # Segments of the inline assembler (src/inline.s), placed like blocks.
-SEGMENTS = {"ENCODE", "LOOKUP", "ADDRESS", "ASM", "OPERAND", "IDENTIFIER",
+SEGMENTS = {"ENCODE", "LOOKUP", "ADDRESS", "ASM", "OPERAND", "IDENTIFIER", "NUMBER",
             "OP_letter0"}
 
 # The plan: blocks, reservations and assembler segments in front of stock
@@ -334,41 +320,42 @@ SEGMENTS = {"ENCODE", "LOOKUP", "ADDRESS", "ASM", "OPERAND", "IDENTIFIER",
 # `python3 tools/native.py --measure` prints the room of every slot and
 # `--pack` re-solves the assignment with OR-Tools.
 slots = {
-    "bltu": ["ENCODE", 1],
+    "bltu": ["cat", "swapinput", "ENCODE"],
     "list": ["itemsize"],
-    "ngone": ["rmulc", "restor"],
+    "ngone": ["n9999", "restor"],
     "let": ["fndfor"],
-    "printn": ["weights"],
-    "strout": ["neghlf"],
-    "outspc": ["getdest"],
-    "frmnum": ["ADDRESS"],
-    "eval": ["exignt"],
-    "qdot": [4],
-    "notop": [2],
-    "orop": ["swapinput", "raddc", "basic_hex"],
-    "ptrget": ["sqr05", 1],
-    "flpint": ["accum16"],
+    "printn": ["words", 1],
+    "strout": ["pi2"],
+    "outspc": ["setend"],
+    "frmnum": ["NUMBER"],
+    "eval": ["fingo"],
+    "qdot": ["conversions"],
+    "notop": ["cksma0", 1],
+    "orop": ["accum16"],
+    "ptrget": ["backchar"],
+    "flpint": ["nmil", "rmulc", "OP_letter0"],
+    "isary": ["incfac"],
     "fre": ["bvtrs"],
-    "frestr": ["OPERAND", "backchar", 3],
-    "gtbytc": [],
-    "fsub": ["cksma0"],
+    "frestr": ["shiftr", "weights", "LOOKUP"],
+    "gtbytc": ["n0999", "sqr20"],
+    "fsub": ["n32768"],
     "fadd": ["inputchan"],
-    "log": ["nmil", "ASM"],
+    "log": ["neghlf", "ASM"],
     "conupk": [3],
-    "fdiv": ["fmaptr"],
-    "movfm": ["mov3f", "tryagn", "sqr20"],
+    "fdiv": [2],
+    "movfm": ["negfac", "mov3f", 1],
     "qint": ["freedesc"],
     "int": ["logcn2"],
-    "inprt": ["n0999", "words"],
-    "sqr": ["cat", "setend", "shiftr", 2],
+    "inprt": ["getdest"],
+    "sqr": ["fmaptr", "OPERAND"],
     "finlog": [],
-    "fpwrt1": ["log2"],
-    "rnd": ["tanpro", 3],
-    "cos": ["negfac", 1],
-    "tantail": ["IDENTIFIER", "conversions"],
-    "atn": ["incfac", "pi2", "fr4"],
+    "fpwrt1": ["raddc"],
+    "rnd": ["tanpro", "sqr05", 1],
+    "cos": ["tryagn", "fr4"],
+    "tantail": ["IDENTIFIER", 2],
+    "atn": ["exignt", 1],
     "panic": ["iscomma"],
-    "$tail": ["LOOKUP", "OP_letter0", "n32768", 1],
+    "$tail": ["log2", "ADDRESS"],
 }
 TAIL_SLOT = "$tail"
 # A block that only works in one slot: ERRDIR reaches the RTS inside the
@@ -382,7 +369,7 @@ FIXED = {"bvtrs": "fre", "restor": "ngone"}
 # LIST with an upper bound falls through to LSTEND; odd powers of a
 # negative number fall through to NEGOP. Insert only before the branch
 # targets LIST and FPWRT1, never on either fall-through path.
-PIN_OF = {"bltu": "bltuc", "list": "lstend", "let": "tistring",
+PIN_OF = {"bltu": "bltuc", "list": "lstend", "let": "tistring", "isary": "fcerr",
           "fpwrt1": "negop", "panic": "ready"}
 
 

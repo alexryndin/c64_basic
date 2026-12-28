@@ -267,12 +267,11 @@ found:
     ldy row_index,x
 @scan:
     lda patterns,y
-    pha
     and #15
     cmp mode
     beq @match
-    pla
     iny
+    lda patterns-1,y
     cmp #16
     bcs @scan
     ; LDA $10,Y and JMP $10 have no short encoding. Retry 3..5 as
@@ -284,8 +283,7 @@ found:
     sta mode
     bne @lookup
 @match:
-    pla
-    and #$f0                    ; the matching low nibble cancels
+    eor patterns,y              ; cancel the matching low nibble
     lsr
     lsr
 @valid:
@@ -446,8 +444,7 @@ address:
 .endif
 
 .ifdef NATIVE
-    .segment "ENCODE"
-bad_name = bad_mode
+    .segment "NUMBER"
 .endif
 number:
     ; CHRGET already left the first character in A.
@@ -470,10 +467,12 @@ init_number:
 @digit:
 .ifdef NATIVE
     ; The BASIC tokenizer crunches DEF into one byte even inside $CDEF.
-    ; Append DE as one byte; the usual conversion then appends F. A
-    ; leading high byte overflows in ACCUM16, like any fifth digit.
+    ; Append DE as one byte; the usual conversion then appends F.
+    ; Reject a nonzero high byte before overwriting it ($100DEF).
     cmp #$96
     bne @normal
+    ldy value+1
+    bne @overflow
     lda value
     sta value+1
     lda #$de
@@ -490,10 +489,40 @@ init_number:
     adc #10
 @convert:
     cmp base
+.ifdef NATIVE
+    bcs @empty
+.else
     bcs bad_name
+.endif
     inc len
 .ifdef NATIVE
-    jsr accum16                 ; preserves X (destination) across digits
+    ; Powers of two leave a gap for the new digit; a one shifted
+    ; out of the high byte is an overflow before the OR.
+    ldx base
+    cpx #10
+    beq @decimal
+    tay
+    txa
+:   lsr
+    bcs @add
+    asl value
+    rol value+1
+    bcc :-
+@overflow:
+    ldx #errfc
+    .byte $2c
+@empty:
+    ldx #errsn
+    jmp number_error
+@add:
+    tya
+    ora value
+    sta value
+    jsr chrget
+    bne @digit
+    rts                         ; at least one digit has been accepted
+@decimal:
+    jsr accum16
 .else
     ldx base
     sta digit
@@ -522,7 +551,7 @@ init_number:
 @end:
     lda len
 .ifdef NATIVE
-    beq bad_name
+    beq @empty
     rts
     .segment "IDENTIFIER"
 bad_label:
@@ -559,7 +588,8 @@ identifier:
     iny
     bne @scan
 @other:
-    sty len                      ; sets Z for an empty name
+    cpy #0
+    sty len
     beq bad_label
 valid_name:
     rts

@@ -103,13 +103,12 @@ stringtype ldy #0
 dvar lda (index),y
     beq dvarts
     jsr straddr
-    cmp fretop+1
-    bcc dvar2
-    bne dvarts
     cpx fretop
+    tay
+    sbc fretop+1
     bcs dvarts
 dvar2 cpx hightr
-    tay
+    tya
     sbc hightr+1
     bcc dvarts
     tya
@@ -131,22 +130,25 @@ setdesc sta index
     ldy #0
     rts
 
-; Descriptor fields: A = length, X/Y = string pointer. DVAR needs just
-; the address, MOVINS and FRETMP also need the length. The helpers are
-; inserted in front of FRETMS, outside the FREFAC/FRETMP/FRETRT chain.
+; CAT allocates its result before copying either operand. FRETMP returns
+; the bytes even when a temporary isn't on top yet. After the right
+; operand has been popped, retry the left descriptor: FRETMS ignores an
+; already popped descriptor. Neither copy allocates memory.
 ;@ movins movstr
 movins lda strng1
     ldy strng1+1
-    sta index
-    sty index+1
-    jsr strfields
-    ; falls into MOVSTR with X = pointer low, Y = pointer high, A = length
+    jmp fretmp
 ;@ fretmp fretrt
 fretmp sta index
     sty index+1
     jsr fretms
     php
-    jsr strfields
+    ldy #0
+    lda (index),y
+    pha
+    jsr straddr
+    tay
+    pla
     plp
     bne fretrt
     cpy fretop+1
@@ -167,13 +169,6 @@ straddr iny
     tax
     iny
     lda (index),y
-    rts
-strfields ldy #0
-    lda (index),y
-    pha
-    jsr straddr
-    tay
-    pla
     rts
 
 ; Keep the function token underneath the descriptor and the first byte
@@ -196,13 +191,14 @@ oknorm jsr parchk
     pla
     tay
     jsr fingo
-    jsr jmper
     jmp chknum
 fingo lda fundsp-onefun-onefun+256,y
     sta jmper+1
     lda fundsp-onefun-onefun+257,y
     sta jmper+2
-    rts
+    ldy #0
+    txa
+    jmp jmper
 
 ;@ leftd rleft
 subargs lda facmo+1
@@ -231,10 +227,7 @@ subclose jsr chkcls
     sta dscpnt+1
     pla
     tay
-    jsr fingo
-    ldy #0
-    txa
-    jmp jmper
+    jmp fingo
 leftd cmp (dscpnt),y
     tya
 ;@ rightd len

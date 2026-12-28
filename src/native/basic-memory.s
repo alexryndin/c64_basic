@@ -199,6 +199,16 @@ getspt ldy #1
     lda faclo
     sbc vartab+1
     bcs copy
+; Only descriptors in the variable or array areas need a copy. FREEDESC
+; returns their fields without changing the stack of temporary strings.
+;@ copy copyc
+copy ldy #0
+    lda (facmo),y
+    jsr strini
+    jsr freedesc
+    jsr movdo
+    lda #<dsctmp
+    ldy #>dsctmp
 ;@ copyc printn
 copyc sta dscpnt
     sty dscpnt+1
@@ -226,6 +236,47 @@ swapinput ldx #1
     dex
     bpl :-
     jmp chrgot
+
+; Save the array's flags while evaluating each subscript. Restore them
+; before pushing the result: the indices then have their final stack
+; order without swapping the flags past each new pair of bytes.
+;@ isary lopfda
+isary ldy #0
+indlop tya
+    pha
+    lda dimflg
+    ora intflg
+    pha
+    lda valtyp
+    pha
+    lda varnam+1
+    pha
+    lda varnam
+    pha
+    jsr intidx
+    pla
+    sta varnam
+    pla
+    sta varnam+1
+    pla
+    sta valtyp
+    pla
+    sta intflg
+    and #127
+    sta dimflg
+    pla
+    tay
+    lda indice
+    pha
+    lda indice+1
+    pha
+    iny
+    jsr iscomma
+    beq indlop
+    sty count
+    jsr chkcls
+    ldx arytab
+    lda arytab+1
 
 ; Array bounds are stored high byte first. Compare low then high
 ; with borrow, leaving Y on the low byte and X holding the subscript.

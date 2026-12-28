@@ -301,9 +301,8 @@ RUN 260
 
 
 def check_hex(extension="native"):
-    # A leading $ selects an unsigned 16-bit hex literal wherever FIN
-    # runs: expressions, POKE/PEEK, DATA/READ and VAL. Only 0-9 and A-F
-    # are digits, as in the assembler; a fifth digit overflows.
+    # A leading $ selects a 16-bit magnitude. Only a nonzero digit
+    # shifted out of that range overflows; leading zeroes are allowed.
     program = """10 POKE $D020,$02
 20 POKE $C000,$AB:PRINT PEEK($C000)
 30 A=$FF+1:PRINT A;$FFFF;$1000*2;$7FFF+1;$CDEF;$DEF;$FDEF
@@ -322,14 +321,38 @@ def check_hex(extension="native"):
     text = " ".join(screen.split())
     assert "20 POKE $C000,$AB:PRINT PEEK($C000) 30 A=$FF+1" in text, text
     assert "50 DATA $01,$02,$03,42,$FF,$CDEF" in text, text
-    # Direct mode keeps the $ spelling and the sign tokens of program text.
-    _, screen = run('PRINT $FFFF;1E-25;2^3\nPRINT VAL("$10000")\nPRINT VAL("$")\n'
-                    'PRINT VAL("12$34")\nPRINT $G\n', extension=extension)
+    _, screen = run('PRINT $FFFF;1E-25;2^3;$00000;$DEF0;$8000\n'
+                    'PRINT -$FF^2;(-$FF)^2;+$F+1;2*$AB;-$0\n', extension=extension)
     text = " ".join(screen.split())
-    assert "65535 1E-25 8 READY." in text and "?ILLEGAL QUANTITY ERROR READY." in text, text
-    # VAL keeps its V2 habit of ignoring trailing text: 12$34 is 12, then $34.
-    assert "12 READY." in text and text.count("?SYNTAX ERROR READY.") == 2, text
-    assert text.endswith("?SYNTAX ERROR READY. SYS53247"), text
+    assert "65535 1E-25 8 0 57072 32768 READY." in text, text
+    assert "-65025 65025 16 342 0 READY." in text, text
+    # A nested PEEK and its argument must not overwrite POKE's address.
+    ram, screen = run('10 !ORG $C000\n20 !INC $C0FF\n30 !RTS\n40 !END\n'
+                      '50 POKE $C100,$A0:POKE $C0FF,PEEK($C100)+$A:SYS $C000\n'
+                      '60 PRINT PEEK($C0FF)\nRUN\n', extension=extension)
+    assert ram[0xc0ff:0xc101] == b"\xab\xa0" and "RUN 171 READY." in " ".join(screen.split()), screen
+    _, screen = run('10 DATA -$FF,+$10,$FFFF,$CDEF,-$8000,$10\n'
+                    '20 READ A,B,C,D,E%,F$:PRINT A;B;C;D;E%;F$\n'
+                    '30 INPUT X,Y,Z:PRINT X;Y;Z\nRUN\n-$FFFF,+$10,$8000\n', extension=extension)
+    text = " ".join(screen.split())
+    assert "RUN -255 16 65535 52719 -32768 $10" in text and "-65535 16 32768 READY." in text, text
+    _, screen = run('10 DATA $01 $02,$03\n20 READ A,B\nRUN\n', extension=extension)
+    assert "?SYNTAX ERROR IN 10" in " ".join(screen.split()), screen
+    # VAL temporarily writes a zero after its argument. Check all program
+    # bytes, including the closing quotes, after errors and a second RUN.
+    values = ('10 PRINT VAL("$");VAL("$10000");VAL("-$1FFFF");VAL("$G")\n'
+              '20 PRINT VAL("-$FF");VAL("+$10");VAL("12$34");VAL("$FFG")\n')
+    before, _ = run(values, extension=extension)
+    after, screen = run(values + 'RUN\nRUN\nLIST\n', extension=extension)
+    end = int.from_bytes(before[45:47], "little")
+    assert after[0x801:end] == before[0x801:end], screen
+    text = " ".join(screen.split())
+    assert text.count("RUN 0 0 0 0 -255 16 12 255 READY.") == 2, text
+    assert 'LIST 10 PRINT VAL("$");VAL("$10000");' in text, text
+    for literal, error in [("$", "SYNTAX"), ("$G", "SYNTAX"), ("$10000", "ILLEGAL QUANTITY"),
+                           ("$100DEF", "ILLEGAL QUANTITY"), ("$1000DEF", "ILLEGAL QUANTITY")]:
+        _, screen = run(f'10 PRINT {literal}\nRUN\n', extension=extension)
+        assert f"?{error} ERROR IN 10" in " ".join(screen.split()), screen
     # The tokenized program survives SAVE and LOAD with the hex spelling.
     with tempfile.TemporaryDirectory(dir="build") as directory:
         disk = Path(directory).resolve() / "hex.d64"
@@ -339,7 +362,7 @@ def check_hex(extension="native"):
         after, screen = run('LOAD"HEX",8\nRUN\n', disk=disk, extension=extension)
         end = int.from_bytes(before[45:47], "little")
         assert before[0x801:end] == after[0x801:end] and "171 256 65535" in " ".join(screen.split()), screen
-    print(f"{extension}: hex literals in expressions, POKE/PEEK, DATA, VAL, LIST and SAVE/LOAD OK")
+    print(f"{extension}: signed hex in expressions, POKE/PEEK, SYS, DATA, INPUT, VAL and SAVE/LOAD OK")
 
 
 def check_memory(extension="cart"):
@@ -445,6 +468,7 @@ def check_errors(rom="basic.bin", extension="cart"):
     assert ram[0xc000:0xc00e] == bytes.fromhex("4cffff 20ffff adffff a9ff ad0001"), screen
     for body, error in [
         ("20 ! STA #1", "SYNTAX ERROR IN 20"),
+        ("20 ! :", "SYNTAX ERROR IN 20"),
         ("20 ! JMP MISSING", "SYNTAX ERROR IN 20"),
         ("20 ! HERE:\n30 ! HERE:", "SYNTAX ERROR IN 30"),
         ("20 ! LDA #256", "ILLEGAL QUANTITY ERROR IN 20"),

@@ -12,22 +12,10 @@ morlin bcs ongrts
     jsr decsafe
     jmp morlin
 ; Line numbers enter at DECSAFE with X = 0 (LINNUM). The number parser
-; of the assembler and of BASIC hex literals enters ACCUM16, which selects
+; of the assembler enters ACCUM16 for decimal operands, which selects
 ; FACMOH: FACMO (VALUE): LINNUM may still hold a pending POKE address.
-; The radix comes from the parser, powers of two share one shift loop.
 ; Check for overflow, including the final digit of 65536.
 accum16 ldx #facmoh-linnum
-    ldy z:radix
-    cpy #10
-    beq decimal
-    pha
-    tya
-:   lsr
-    bcs adddigit
-    asl linnum,x
-    rol linnum+1,x
-    bcc :-
-numoverflow jmp fcerr
 decimal ldy linnum+1,x
     ; At most $19ff before scaling: the product by five fits in
     ; 16 bits. Only doubling and adding the digit can still overflow.
@@ -48,14 +36,95 @@ decsafe pha
     rol
     sta linnum+1,x
     bcs numoverflow
-adddigit pla
-    clc
+    pla                         ; BCS above already excluded overflow
     adc linnum,x
     sta linnum,x
     bcc :+
     inc linnum+1,x
     beq numoverflow
 :   jmp chrget
+numoverflow jmp fcerr
+
+; Share the jump to ERROR with division by zero just before FDIV.
+; VAL calls FIN at $B7DA with a saved string terminator on the stack.
+; Let VAL restore it and return zero on malformed or overflowing hex.
+; Discard JSR PARSE_HEX, then check both bytes of FIN's return address.
+; All other callers abort to ERROR, which resets the processor stack.
+;@ fdiv fdiv
+number_error pla
+    pla
+    pla
+    cmp #<(val_return-1)
+    bne numerr
+    pla
+    eor #>(val_return-1)
+    bne numerr
+    ; A = 0 and carry set, exactly as if CHRGOT had found the end
+    ; of the string. FIN clears the entire partial result before returning.
+    jmp val_call
+
+; CHRGET marks digits with carry clear. Only the first character after
+; an optional sign may start a hex literal. FINC re-enters at FIN1 after
+; a digit or dot, so VAL("12$34") still stops after the 12.
+;@ finzlp fine1
+finzlp sty deccnt,x
+    dex
+    bpl finzlp
+    bcc findig
+    cmp #'+'
+    beq finsign
+    cmp #'-'
+    bne finprefix
+    stx sgnflg
+finsign jsr chrget
+    bcc findig
+finprefix cmp #'$'
+    beq basic_hex
+fin1 cmp #'.'
+    bne :+
+    ror dptflg
+    bit dptflg
+    bvc finc
+:   cmp #'E'
+    bne finec2
+    jsr chrget
+    bcc finedg
+    ; Program text has tokens, DATA, INPUT and VAL have PETSCII signs.
+    cmp #'+'
+    beq finec
+    cmp #plustk
+    beq finec
+    cmp #'-'
+    beq finec1
+    cmp #minutk
+    bne finec2
+finec1 ror expsgn
+finec jsr chrget
+    bcc finedg
+finec2 lda tenexp
+    bit expsgn
+    bpl fine1
+    eor #$ff
+    clc
+    adc #1
+
+;@ findg1 finlog
+findg1 jsr mul10
+    pla
+    and #15
+    jsr finlog
+finc jsr chrget
+    bcc findig
+    bcs fin1
+
+;@ finedg finedg
+basic_hex jsr parse_hex
+    lda facmo
+    sta facho
+    ldx #$90                    ; unsigned magnitude: $FFFF is 65535
+    sec
+    jsr floatc
+    jmp finqng                  ; same sign and zero rules as decimal FIN
 
 ; TENEXP is at most 9 here. Neither shift nor the sum of ten times
 ; TENEXP and an ASCII digit can carry, so SBC also subtracts one.
@@ -97,26 +166,15 @@ saveit php
     plp
     jmp print
 
-; EVAL has just checked the first character and reset X. Skip the
-; repeated CHRGOT and letter checks on the variable-read path.
+; Keep QDOT at its stock address by moving pi to the KERNAL.
 ;@ pival qdot
-; Only test for '$' after excluding decimal digits, letters and pi.
-; FIN converts the hex literal for expressions, READ, INPUT and VAL.
-nonpi cmp #'$'
-    beq eval1
     .pushseg
     .segment "PI"
 pival .byt $82,$49,$0f,$da,$a1
     .popseg
 
-;@ numins numins
-basic_hex jsr parse_hex
-    lda facmo
-    sta facho
-    ldx #$90                    ; high * 256 + low, unsigned: $FFFF is 65535
-    sec
-    jmp floatc
-
+; EVAL has just checked the first character and reset X. Skip the
+; repeated CHRGOT and letter checks on the variable-read path.
 ;@ tstrom qstatv
 isvar stx dimflg
     sta varnam
@@ -208,6 +266,32 @@ notevl lda varnam
     beq ldzr
     cpy #$49
     beq gobadv
+
+; Keep the first integer on the stack while converting the second.
+; COUNT selects the operation once for both bytes.
+;@ andop dorel
+andop ldy #0
+    sty count
+    jsr ayint
+    lda facmo
+    pha
+    lda faclo
+    pha
+    jsr movfa
+    jsr ayint
+    pla
+    ldx count
+    beq doand
+    ora faclo
+    tay
+    pla
+    ora facmo
+    jmp givayf
+doand and faclo
+    tay
+    pla
+    and facmo
+    jmp givayf
 
 ; Compare each character only after checking both descriptor lengths.
 ;@ strcmp docmp

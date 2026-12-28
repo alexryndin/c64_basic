@@ -4,4 +4,3 @@
     .endscope
 assemble_line = inline::assemble
 parse_hex = inline::hex
-radix = inline::base

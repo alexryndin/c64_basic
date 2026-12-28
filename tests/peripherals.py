@@ -63,6 +63,9 @@ def serial_disk():
     _, screen = run('10 OPEN 3,8,3,"DATA,S,W":PRINT#3,"ALPHA";:CLOSE3\n'
                     '20 OPEN 4,8,4,"DATA,S,R":INPUT#4,A$:PRINT A$,ST:CLOSE4\nRUN\n', **args)
     assert "ALPHA 64" in " ".join(screen.split()) and "ERROR" not in screen, screen
+    _, screen = run('10 OPEN 3,8,3,"HEX,S,W":PRINT#3,"-$FF,+$10,$FFFF":CLOSE3\n'
+                    '20 OPEN 4,8,4,"HEX,S,R":INPUT#4,A,B,C:CLOSE4:PRINT A;B;C\nRUN\n', **args)
+    assert "RUN -255 16 65535 READY." in " ".join(screen.split()), screen
     _, screen = run('10 PRINT "TEST"\nSAVE"TEST",8\nVERIFY"TEST",8\n'
                     '10 PRINT "OOPS"\nVERIFY"TEST",8\n', **args)
     assert "VERIFYING OK" in " ".join(screen.split()), screen

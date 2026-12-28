@@ -104,6 +104,12 @@ def arithmetic():
     # -88.25 and -88.5 hit the EXP underflow exit inside MLDEXP.
     for raw in ("87 b0 80 00 00 b0", "87 b1 00 00 00 b1"):
         compare("exp", one, bytes.fromhex(raw), 0)
+    # Direct callers of TAN's tail expect the final division as well.
+    for sign, exponent in product((0, 0xff), (0x7d, 0x7f, 0x80)):
+        for machine in (stock, native):
+            machine.memory[0x12] = sign
+            machine.memory[0x4e:0x53] = bytes.fromhex("81 00 00 00 00")
+        compare(0xe2d0, one, bytes([exponent, 0x80, 0, 0, 0, 0]), 0)
     # Exercise every polynomial and the common multiply/divide by ten.
     # Keep trig and exponential inputs around the useful argument range.
     rng = Random(6526)
@@ -233,9 +239,8 @@ def external_moves():
 
 
 def fin():
-    """FIN on decimal and exponent forms: ASCII as in direct mode and the
-    $AA/$AB tokens that the tokenizer stores for + and - in program text.
-    A leading $ selects the hex parser: unsigned, 16 bit, 0-9 and A-F."""
+    """FIN on decimal and exponent forms, with raw and tokenized signs.
+    Compare signed hex against the stock conversion of the decimal value."""
     def parse(machine, text):
         m = machine.memory
         m[0x73:0x90] = m[0xe3a2:0xe3bf]      # CHRGET and CHRGOT from the KERNAL
@@ -257,11 +262,12 @@ def fin():
         exponent = rng.choice(["", "E3", "E-3", "E+3", "E12", "E-12", "E+12", ".5E7", "E38",
                                "E39", "E-40", "E..2", "E-", "E+"])
         form = rng.choice(["", "-", "+", "--", "-+"]) + digits + mantissa + exponent
-        cases += [form.encode(), form.replace("+", "\xaa").replace("-", "\xab").encode()]
+        raw = form.encode("ascii")
+        cases += [raw, raw.replace(b"+", b"\xaa").replace(b"-", b"\xab")]
     for text in cases:
         assert parse(stock, text) == parse(native, text), text
     count = len(cases)
-    for text in (b"12$FF", b"1.$FF", b"1E$FF", b"5$", b"-$FF", b"+$FF"):
+    for text in (b"12$FF", b"1.$FF", b"1E$FF", b"5$", b"1E\xab25", b"3E\xaa4"):
         assert parse(stock, text) == parse(native, text), text
         count += 1
 
@@ -271,6 +277,10 @@ def fin():
     for text, value, length in [(b"$0", 0, 2), (b"$FF", 255, 3), (b"$FFFF", 65535, 5), (b"$7FFF", 32767, 5),
                                 (b"$8000", 32768, 5), (b"$CDEF", 52719, 5), (b"$DEF", 3567, 4),
                                 (b"$FDEF", 65007, 5), (b"$0000FFFF", 65535, 9), (b"$AB", 171, 3),
+                                (b"-$0", 0, 3), (b"+$FF", 255, 4), (b"-$FF", -255, 4),
+                                (b"-$FFFF", -65535, 6), (b"- $8000", -32768, 7), (b"$00000", 0, 6),
+                                (b"$\x96", 0xdef, 2), (b"$C\x96", 0xcdef, 3), (b"$\x960", 0xdef0, 3),
+                                (b"$00F\x96,", 0xfdef, 5), (b"-$1E2", -0x1e2, 5),
                                 # Lowercase letters are not digits: the literal ends there, as
                                 # FIN ends a decimal number at any other character.
                                 (b"$AbCd", 10, 2), (b"$FFGG", 255, 3)]:
@@ -279,6 +289,8 @@ def fin():
         count += 1
     # X at the error handler: $0B is ?SYNTAX ERROR, $0E is ?ILLEGAL QUANTITY.
     for text, code in [(b"$10000", 0x0e), (b"$1000000", 0x0e), (b"$FFFF0", 0x0e),
+                       (b"$10\x96", 0x0e), (b"$100\x96", 0x0e), (b"$1000\x96", 0x0e),
+                       (b"-$10000", 0x0e), (b"$\x96\x96", 0x0e), (b"+$", 0x0b),
                        (b"$", 0x0b), (b"$ ", 0x0b), (b"$$", 0x0b), (b"$G", 0x0b),
                        (b"$.5", 0x0b), (b"$fffe", 0x0b)]:
         actual, _, _, _ = parse(native, text)

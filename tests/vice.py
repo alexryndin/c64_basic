@@ -194,6 +194,50 @@ LIST
     print("LIST, out-of-order input, forward and backward references OK")
 
 
+def check_hello(ram, screen):
+    assert ram[0xc00e:0xc01e] == b"HELLO FROM 6510\x00", screen
+    assert "RUN HELLO FROM 6510 READY." in " ".join(screen.split()), screen
+
+
+def check_text(extension):
+    def execute(program):
+        return run(program, extension=extension)
+
+    check_hello(*execute(Path("examples/text.bas").read_text() + "RUN\n"))
+
+    # Put the source under cartridge ROML. TEXT: is still a valid label.
+    # Both branches span the literal, the empty string and a second directive.
+    ram, screen = execute('''POKE43,1:POKE44,128:POKE32768,0:NEW
+10 !ORG $C0FC
+20 ! TEXT:
+30 ! BNE LAST
+40 ! TEXT "  PRINT: THEN ;  " ; END
+50 ! TEXT ""
+60 !TEXT"!END"
+70 ! LAST:
+80 ! BEQ TEXT
+90 !END
+RUN
+RUN
+LIST
+''')
+    data = b"  PRINT: THEN ;  !END"
+    expected = bytes([0xd0, len(data)]) + data + bytes([0xf0, 256 - len(data) - 4])
+    assert ram[0xc0fc:0xc0fc+len(expected)] == expected, screen
+    assert '40 ! TEXT "  PRINT: THEN ;  " ; END' in screen and "ERROR" not in screen, screen
+
+    # Inject high PETSCII bytes directly into the quoted payload on line 20
+    # so neither the host keyboard nor VICE translates them.
+    ram, screen = execute('10 !ORG $CFFD\n20 !TEXT"ABC"\n30 !END\n'
+                          'P=PEEK(2049)+256*PEEK(2050)+10\n'
+                          'POKE P,147:POKE P+1,193:POKE P+2,255\nRUN\n')
+    assert ram[0xcffd:0xd000] == b"\x93\xc1\xff" and "ERROR" not in screen, screen
+    ram, screen = execute('10 !ORG $CFFF\n20 ! TEXT "AB"\n30 !END\nPOKE53247,42\nRUN\n')
+    assert "ILLEGAL QUANTITY ERROR IN 20" in " ".join(screen.split()), screen
+    assert ram[0xcfff] == 42, "a first-pass overflow wrote a partial string"
+    print(f"{extension}: TEXT, raw PETSCII, branches, LIST and ROM bounds OK")
+
+
 def check_native_control_flow():
     # BRK invokes the KERNAL warm start. Edit the same program and run
     # a second time without reinstalling anything or resetting the machine.
@@ -343,6 +387,10 @@ def check_disk(export=False, extension="cart"):
             native, screen = run('LOAD"DEMO",8\nRUN\n', disk=disk, extension="native")
             assert native[0x801:end] == before[0x801:end], screen
             assert native[0xd020] & 15 == 2 and "BACK TO BASIC" in screen, screen
+            text = Path("examples/text.bas").read_text()
+            run(text + 'SAVE"TEXT",8\n', disk=disk, extension="native")
+            for target in ("cart", "native"):
+                check_hello(*run('LOAD"TEXT",8\nRUN\n', disk=disk, extension=target))
             shutil.copyfile(disk, "build/demo.d64")
             print("Created build/demo.d64 and verified it on both cartridge and native ROMs")
     print("SAVE and LOAD across cold boots preserve the inline program")
@@ -370,6 +418,16 @@ def check_errors(rom="basic.bin", extension="cart"):
         ("20 ! STA", "SYNTAX ERROR IN 20"),
         ("20 ! BNE #1", "SYNTAX ERROR IN 20"),
         ("20 ! LDB $2000", "SYNTAX ERROR IN 20"),
+        ('20 ! TEXT', "SYNTAX ERROR IN 20"),
+        ('20 ! TEXT X', "SYNTAX ERROR IN 20"),
+        ('20 ! TEXT "OPEN', "SYNTAX ERROR IN 20"),
+        ('20 ! TEXT "A"X', "SYNTAX ERROR IN 20"),
+        ('20 ! TEXT "A":', "SYNTAX ERROR IN 20"),
+        ('20 ! TEX "A"', "SYNTAX ERROR IN 20"),
+        ('20 ! TEXTS "A"', "SYNTAX ERROR IN 20"),
+        ("20 ! JMP", "SYNTAX ERROR IN 20"),
+        ("20 ! JMP ($10,X)", "SYNTAX ERROR IN 20"),
+        ("20 ! BNE $10,X", "SYNTAX ERROR IN 20"),
     ]:
         _, screen = run(f"10 !ORG $C000\n{body}\n40 !END\nRUN\n", rom=rom, extension=extension)
         assert error in " ".join(screen.split()), (body, screen)
@@ -394,6 +452,7 @@ if __name__ == "__main__":
             check_cold_boot("native")
             check_example(example, extension="native")
             check_labels("native")
+            check_text("native")
             check_native_control_flow()
             check_native_extension()
             check_memory("native")
@@ -419,6 +478,7 @@ if __name__ == "__main__":
         check_memory()
         check_disk()
         for extension in ("cart", "ram"):
+            check_text(extension)
             check_opcodes(extension)
         check_messages()
     assert cartridge.read_bytes() == image, "VICE changed the cartridge image"

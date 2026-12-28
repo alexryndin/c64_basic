@@ -116,8 +116,18 @@ assemble:
     pha                         ; restore the source pointer for pass two
     dex
     bpl @save
-again:
-    ldx #0
+    jsr assemble_pass
+    inc pass
+    pla
+    sta txtptr
+    pla
+    sta txtptr+1
+.ifndef NATIVE
+    jsr assemble_pass
+    jmp newstt
+.endif
+assemble_pass:
+    ldx #key_org-keys
     jsr keyword
     jsr number
     lda value
@@ -154,18 +164,19 @@ next:
     cmp #':'
     bne instruction
     ldx pass
-    bne :+
+    bne skip_delimiter
     jsr define
-:   jsr advance
+skip_delimiter:
+    jsr advance
     ; CHRGET leaves carry set on all legal line terminators. For an
-    ; unexpected digit after a colon, fall through to the syntax error.
+    ; unexpected digit after a colon or quote, fall through to the error.
     bcs next
 
 bad_line:
     jmp snerr
 instruction:
     cpy #3
-    bne bad_line
+    bne text
     dey
     ldx #mnemonics-1
 @find:
@@ -182,23 +193,42 @@ instruction:
 @skip:
     dex
     bpl @find
-    ldx #3
+    ldx #key_end-keys
     jsr keyword
-    jsr finish
-    lda pass
+
+finish:
+    jsr chrgot
+    tax
+    beq @done
+    cmp #';'
+    bne bad_line
 .ifdef NATIVE
-    beq :+
-    rts
-:
+    jmp rem
 .else
-    jne newstt
+@comment:
+    jsr chrget
+    cmp #0
+    bne @comment
 .endif
-    inc pass
-    pla
-    sta txtptr
-    pla
-    sta txtptr+1
-    jmp again
+@done:
+    rts
+
+; CHRGET skips spaces, so use raw reads between the quotes. EMIT
+; preserves Y, counts bytes on pass one and writes them on pass two.
+text:
+    ldx #key_text-keys
+    jsr keyword
+    cmp #34
+    bne bad_line
+    ldy #0
+@char:
+    iny
+    read_byte txtptr
+    beq bad_line
+    cmp #34
+    beq skip_delimiter
+    jsr emit
+    bcc @char
 
 .ifdef NATIVE
     .segment "ENCODE"
@@ -213,11 +243,10 @@ found:
     bcs @lookup
     cpx #first_branch
     bcc @implied
+    and #7                      ; both plain modes (3 and 11) are branch targets
     cmp #3
-    beq :+
-    cmp #8
     bne bad_mode
-:   lda bases,x
+    lda bases,x
     jsr emit
     ; EMIT leaves carry clear. Subtract the remaining byte via borrow.
     lda value
@@ -240,20 +269,19 @@ found:
     cmp mode
     beq @match
     iny
-    cmp #15
-    bne @scan
-    ; LDA $10,Y and JMP $10 have no short encoding. Modes 3..5 may
-    ; fall back to 8..10. CMP #15 left carry set for the subtraction.
+    lda patterns-1,y
+    cmp #16
+    bcs @scan
+    ; LDA $10,Y and JMP $10 have no short encoding. Retry 3..5 as
+    ; 11..13. Slots 8..10 are unused, so 0..2 cannot gain a match.
     lda mode
-    sbc #3
-    cmp #3
+    cmp #6
     bcs bad_mode
     adc #8
     sta mode
     bne @lookup
 @match:
-    lda patterns,y
-    and #$f0
+    eor patterns,y              ; cancel the matching low nibble
     lsr
     lsr
 @valid:
@@ -288,22 +316,22 @@ bad_mode:
 bad_range:
     jmp fcerr
 emit:
-    ldy pc+1
-    cpy #$c0
+    ldx pc+1
+    cpx #$c0
     bcc bad_range
-    cpy #$d0
+    cpx #$d0
     bcs bad_range
-    ldy pass
+    ldx pass
     beq :+
-    dey
-    sta (pc),y
+    dex
+    sta (pc,x)
 :   inc pc
     bne :+
     inc pc+1
 :   rts
 
 ; Modes: implied, relative, immediate, zp, zp,X, zp,Y, (zp,X), (zp),Y,
-; absolute, absolute,X, absolute,Y, (absolute).
+; three unused, absolute, absolute,X, absolute,Y, (absolute).
 .ifdef NATIVE
     .segment "OPERAND"
 .endif
@@ -325,7 +353,7 @@ operand:
     ldx #3
     ldy value+1
     beq :+
-    ldx #8
+    ldx #11
 :
 .ifdef NATIVE
     jsr iscomma
@@ -338,6 +366,7 @@ operand:
     inx
     cmp #'X'
     beq indexmode
+require_y:
     cmp #'Y'
     bne bad_operand
     inx
@@ -346,11 +375,6 @@ indexmode:
 setmode:
     stx mode
     rts
-bad_operand:
-    jmp snerr
-.ifndef NATIVE
-bad_address = bad_operand
-.endif
 indirect:
     jsr chrget
     jsr address
@@ -361,10 +385,14 @@ indirect:
     cmp #','
 .endif
     bne :+
-    ldx #6
+    ldx #key_indirect-keys
     jsr keyword
-    ldx #6
-    bne setmode
+    bcs setmode                 ; X=6 after ",X)", C set for a legal tail
+bad_operand:
+    jmp snerr
+.ifndef NATIVE
+bad_address = bad_operand
+.endif
 :
 .ifdef NATIVE
     jsr chkcls
@@ -373,14 +401,12 @@ indirect:
     bne bad_operand
     jsr chrget
 .endif
-    ldx #11
+    ldx #14
     cmp #','
     bne setmode
     jsr chrget
-    cmp #'Y'
-    bne bad_operand
-    ldx #7
-    bne indexmode
+    ldx #6
+    bne require_y
 
 .ifdef NATIVE
     .segment "ADDRESS"
@@ -395,8 +421,9 @@ address:
     bcc number
 .endif
     jsr identifier
+    tya                         ; nonzero name length forces absolute mode on pass one
     ldx pass
-    beq @placeholder
+    beq @high
     jsr lookup
     bcc bad_address
     ldy #2
@@ -404,14 +431,15 @@ address:
     sta value
     iny
     read_byte slot
-    bne @high                  ; label addresses are always $Cxxx
-@placeholder:
-    lda #$c0
 @high:
     sta value+1
     ldy len
+.ifdef NATIVE
+    bne past_token              ; a label always has at least one character
+.else
     dey
     jmp advance
+.endif
 
 .ifdef NATIVE
     .segment "ENCODE"
@@ -421,12 +449,13 @@ number:
     ; CHRGET already left the first character in A.
     ldx #10
     cmp #'$'
-    bne :+
-    ldx #16
-    bne @prefix
-:   cmp #'%'
+    beq @hex
+    cmp #'%'
     bne @init
     ldx #2
+    .byte $2c                   ; skip LDX #16
+@hex:
+    ldx #16
 @prefix:
     jsr chrget
 @init:
@@ -436,17 +465,14 @@ number:
     sty value+1
     sty len
 @digit:
-    cmp #':'
+    eor #'0'                    ; '0'..'9' become 0..9, 'A'..'F' become $71..$76
+    cmp #10
     bcc @convert
-    cmp #'A'
-    bcc @end
-    cmp #'G'
+    sbc #('A' ^ '0')
+    cmp #6
     bcs @end
-    sbc #6                      ; C=0: subtract 7
+    adc #10
 @convert:
-    sec
-    sbc #'0'
-    bcc @end
     cmp base
     bcs bad_name
     inc len
@@ -648,36 +674,24 @@ lookup:
     rts
 
 .ifdef NATIVE
-    .segment "ASM"
-bad_tail = bad_line
+    .segment "ADDRESS"
+bad_tail = bad_address
 .else
 bad_tail:
     jmp snerr
 .endif
-finish:
-    jsr chrgot
-    tax
-    beq @done
-    cmp #';'
-    bne bad_tail
-.ifdef NATIVE
-    jmp rem
-.else
-@comment:
-    jsr chrget
-    cmp #0
-    bne @comment
-.endif
-@done:
-    rts
 
-; X indexes a three-byte literal. The input may be underneath ROML.
+; Bit 7 marks the last character of a keyword. The input may be under ROML.
 .ifdef NATIVE
     .pushseg
     .segment "KEYS"
 .endif
 keys:
-    .byte "ORGEND,X)"
+key_org:      .byte "OR",'G'|$80
+key_indirect: .byte ",X",')'|$80
+    .assert *-keys = 6, error, "keyword must return mode 6 for (zp,X)"
+key_end:      .byte "EN",'D'|$80
+key_text:     .byte "TEX",'T'|$80
 .ifdef NATIVE
     .popseg
 .endif
@@ -685,14 +699,16 @@ keyword:
     ldy #0
 @compare:
     read_byte txtptr
-    cmp keys,x
+    bmi bad_tail
+    eor keys,x
+    asl
     bne bad_tail
     inx
     iny
-    cpy #3
-    bne @compare
+    bcc @compare
+past_token:
     dey
-; Move Y bytes, then one more (past the line header / colon).
+; Move Y bytes, then one more (past the line header, colon or quote).
 advance:
 .ifdef NATIVE
     jsr addon

@@ -31,7 +31,7 @@ if __name__ == "__main__":
     names = implied + branches + sorted(rows.keys() - set(implied + branches))
     print("first_branch =", len(implied))
     print("first_general =", len(implied + branches))
-    modes = "srizxwypaXYj"
+    modes = "srizxwyp---aXYj"
     bases, patterns = [], []
     for name in names:
         row = rows[name]
@@ -56,13 +56,15 @@ if __name__ == "__main__":
         while row:
             starts[row] = len(table)
             suffix = next((p for p in ordered if p < row and p not in starts), frozenset())
-            table.extend(sorted(row - suffix))
+            # The base opcode (zero delta) ends each row, including shared
+            # suffixes, so the decoder never needs a separate sentinel.
+            table.extend(sorted(row - suffix, reverse=True))
             row = suffix
-        table.append(255)
     offsets = [starts[p] for p in patterns]
     assert len(table) <= 256
     for row, start in zip(patterns, offsets):
-        assert set(table[start:table.index(255, start)]) == row
+        end = next(i for i in range(start, len(table)) if table[i] < 16)
+        assert set(table[start:end + 1]) == row
     print("mnemonics =", len(names))
     # A..Z map to 1..26. Three letters fit in 15 bits.
     packed = [sum((ord(c)-64) << (1+5*i) for i, c in enumerate(n)) for n in names]

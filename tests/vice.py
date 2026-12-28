@@ -300,6 +300,48 @@ RUN 260
     print("native: $0308 extension, byte arguments and errors OK")
 
 
+def check_hex(extension="native"):
+    # A leading $ selects an unsigned 16-bit hex literal wherever FIN
+    # runs: expressions, POKE/PEEK, DATA/READ and VAL. Only 0-9 and A-F
+    # are digits, as in the assembler; a fifth digit overflows.
+    program = """10 POKE $D020,$02
+20 POKE $C000,$AB:PRINT PEEK($C000)
+30 A=$FF+1:PRINT A;$FFFF;$1000*2;$7FFF+1;$CDEF;$DEF;$FDEF
+40 IF A=$100 THEN PRINT "OK"
+50 DATA $01,$02,$03,42,$FF,$CDEF:READ B,C,D,E,F,G:PRINT B;C;D;E;F;G
+60 PRINT VAL("$CDEF");-$FF;-$FFFF;$FFFF+1
+"""
+    ram, screen = run(program + "RUN\nRUN\n", extension=extension)
+    text = " ".join(screen.split())
+    assert ram[0xd020] & 15 == 2 and ram[0xc000] == 0xab, screen
+    assert text.count("171 256 65535 8192 32768 52719 3567 65007 OK 1 2 3 42 255 52719 "
+                      "52719 -255 -65535 65536") == 2, text
+    # The first RUN ended with READY. before the second one started.
+    assert "65536 READY. RUN 171" in text, text
+    _, screen = run(program + "LIST\n", extension=extension)
+    text = " ".join(screen.split())
+    assert "20 POKE $C000,$AB:PRINT PEEK($C000) 30 A=$FF+1" in text, text
+    assert "50 DATA $01,$02,$03,42,$FF,$CDEF" in text, text
+    # Direct mode keeps the $ spelling and the sign tokens of program text.
+    _, screen = run('PRINT $FFFF;1E-25;2^3\nPRINT VAL("$10000")\nPRINT VAL("$")\n'
+                    'PRINT VAL("12$34")\nPRINT $G\n', extension=extension)
+    text = " ".join(screen.split())
+    assert "65535 1E-25 8 READY." in text and "?ILLEGAL QUANTITY ERROR READY." in text, text
+    # VAL keeps its V2 habit of ignoring trailing text: 12$34 is 12, then $34.
+    assert "12 READY." in text and text.count("?SYNTAX ERROR READY.") == 2, text
+    assert text.endswith("?SYNTAX ERROR READY. SYS53247"), text
+    # The tokenized program survives SAVE and LOAD with the hex spelling.
+    with tempfile.TemporaryDirectory(dir="build") as directory:
+        disk = Path(directory).resolve() / "hex.d64"
+        subprocess.run(["c1541", "-format", "hex,01", "d64", str(disk)],
+                       check=True, stdout=subprocess.DEVNULL)
+        before, _ = run(program + 'SAVE"HEX",8\n', disk=disk, extension=extension)
+        after, screen = run('LOAD"HEX",8\nRUN\n', disk=disk, extension=extension)
+        end = int.from_bytes(before[45:47], "little")
+        assert before[0x801:end] == after[0x801:end] and "171 256 65535" in " ".join(screen.split()), screen
+    print(f"{extension}: hex literals in expressions, POKE/PEEK, DATA, VAL, LIST and SAVE/LOAD OK")
+
+
 def check_memory(extension="cart"):
     def execute(program):
         return run(program, extension=extension)
@@ -455,6 +497,7 @@ if __name__ == "__main__":
             check_text("native")
             check_native_control_flow()
             check_native_extension()
+            check_hex()
             check_memory("native")
             check_disk(extension="native")
             check_errors(extension="native")

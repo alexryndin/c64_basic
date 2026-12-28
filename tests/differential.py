@@ -232,9 +232,65 @@ def external_moves():
     print(f"{count} external BLTUC copies OK")
 
 
+def fin():
+    """FIN on decimal and exponent forms: ASCII as in direct mode and the
+    $AA/$AB tokens that the tokenizer stores for + and - in program text.
+    A leading $ selects the hex parser: unsigned, 16 bit, 0-9 and A-F."""
+    def parse(machine, text):
+        m = machine.memory
+        m[0x73:0x90] = m[0xe3a2:0xe3bf]      # CHRGET and CHRGOT from the KERNAL
+        m[0x200:0x280] = bytes(128)
+        m[0x200:0x201 + len(text)] = text + b"\0"
+        m[0x7a:0x7c] = b"\0\x02"
+        machine.call("chrgot")
+        error = machine.call("fin")
+        return (error, bytes(m[0x61:0x67]), int.from_bytes(m[0x7a:0x7c], "little") - 0x200,
+                bytes(m[0x5d:0x68]))
+
+    stock, native = Machine(""), Machine("native")
+    cases = [b"53247", b"1.5", b"1E3", b"-7", b".5", b"1E-3", b"+2", b"1.2E+4", b"1..2", b"1E",
+             b"1E+", b"-.5E+5", b"1E-25", b"1E+25", b"5E+-2", b"3.E-1", b"1.5.5", b"..", b"1 E 2"]
+    rng = Random(6510)
+    for _ in range(600):
+        digits = "".join(rng.choice("0123456789") for _ in range(rng.randint(1, 9)))
+        mantissa = rng.choice(["", ".", ".5", ".25", ".5.", ".", "..", ""])
+        exponent = rng.choice(["", "E3", "E-3", "E+3", "E12", "E-12", "E+12", ".5E7", "E38",
+                               "E39", "E-40", "E..2", "E-", "E+"])
+        form = rng.choice(["", "-", "+", "--", "-+"]) + digits + mantissa + exponent
+        cases += [form.encode(), form.replace("+", "\xaa").replace("-", "\xab").encode()]
+    for text in cases:
+        assert parse(stock, text) == parse(native, text), text
+    count = len(cases)
+    for text in (b"12$FF", b"1.$FF", b"1E$FF", b"5$", b"-$FF", b"+$FF"):
+        assert parse(stock, text) == parse(native, text), text
+        count += 1
+
+    def fac(value):
+        return parse(stock, str(value).encode())[1]
+
+    for text, value, length in [(b"$0", 0, 2), (b"$FF", 255, 3), (b"$FFFF", 65535, 5), (b"$7FFF", 32767, 5),
+                                (b"$8000", 32768, 5), (b"$CDEF", 52719, 5), (b"$DEF", 3567, 4),
+                                (b"$FDEF", 65007, 5), (b"$0000FFFF", 65535, 9), (b"$AB", 171, 3),
+                                # Lowercase letters are not digits: the literal ends there, as
+                                # FIN ends a decimal number at any other character.
+                                (b"$AbCd", 10, 2), (b"$FFGG", 255, 3)]:
+        error, registers, consumed, _ = parse(native, text)
+        assert error is None and registers == fac(value) and consumed == length, (text, registers, consumed)
+        count += 1
+    # X at the error handler: $0B is ?SYNTAX ERROR, $0E is ?ILLEGAL QUANTITY.
+    for text, code in [(b"$10000", 0x0e), (b"$1000000", 0x0e), (b"$FFFF0", 0x0e),
+                       (b"$", 0x0b), (b"$ ", 0x0b), (b"$$", 0x0b), (b"$G", 0x0b),
+                       (b"$.5", 0x0b), (b"$fffe", 0x0b)]:
+        actual, _, _, _ = parse(native, text)
+        assert actual == code, (text, actual)
+        count += 1
+    print(f"{count} FIN conversions (decimal, exponent, tokenized and hex) OK")
+
+
 if __name__ == "__main__":
     external_fac()
     arithmetic()
     editor()
     memory_moves()
     external_moves()
+    fin()

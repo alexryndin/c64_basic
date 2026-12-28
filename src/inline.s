@@ -6,7 +6,9 @@
 .ifdef NATIVE
 pc      = $4e
 slot    = index
-value   = linnum
+; The assembler accumulates into FACMOH: FACMO. BASIC hex literals reuse
+; the same parser while LINNUM may still hold a pending POKE address.
+value   = facmoh
 .else
 pc      = $22
 slot    = $4e
@@ -265,11 +267,12 @@ found:
     ldy row_index,x
 @scan:
     lda patterns,y
+    pha
     and #15
     cmp mode
     beq @match
+    pla
     iny
-    lda patterns-1,y
     cmp #16
     bcs @scan
     ; LDA $10,Y and JMP $10 have no short encoding. Retry 3..5 as
@@ -281,7 +284,8 @@ found:
     sta mode
     bne @lookup
 @match:
-    eor patterns,y              ; cancel the matching low nibble
+    pla
+    and #$f0                    ; the matching low nibble cancels
     lsr
     lsr
 @valid:
@@ -447,24 +451,36 @@ bad_name = bad_mode
 .endif
 number:
     ; CHRGET already left the first character in A.
-    ldx #10
+    ldy #10
     cmp #'$'
-    beq @hex
+    beq hex
     cmp #'%'
-    bne @init
-    ldx #2
-    .byte $2c                   ; skip LDX #16
-@hex:
-    ldx #16
-@prefix:
+    bne init_number
+    ldy #2
+    .byte $2c                   ; skip LDY #16
+hex:
+    ldy #16
     jsr chrget
-@init:
-    stx base
+init_number:
+    sty base
     ldy #0
     sty value
     sty value+1
     sty len
 @digit:
+.ifdef NATIVE
+    ; The BASIC tokenizer crunches DEF into one byte even inside $CDEF.
+    ; Append DE as one byte; the usual conversion then appends F. A
+    ; leading high byte overflows in ACCUM16, like any fifth digit.
+    cmp #$96
+    bne @normal
+    lda value
+    sta value+1
+    lda #$de
+    sta value
+    lda #'F'
+@normal:
+.endif
     eor #'0'                    ; '0'..'9' become 0..9, 'A'..'F' become $71..$76
     cmp #10
     bcc @convert
@@ -477,7 +493,7 @@ number:
     bcs bad_name
     inc len
 .ifdef NATIVE
-    jsr accum16                 ; preserves X (radix) across digits
+    jsr accum16                 ; preserves X (destination) across digits
 .else
     ldx base
     sta digit
@@ -543,8 +559,7 @@ identifier:
     iny
     bne @scan
 @other:
-    cpy #0
-    sty len
+    sty len                      ; sets Z for an empty name
     beq bad_label
 valid_name:
     rts

@@ -132,6 +132,31 @@ def basic(text):
         ("iodone lda channl", "iodone"),
         ("neval lda #0|sta valtyp", "neval ldx #0|stx valtyp"),
         ("eval2 jsr isletc|bcc *+5|jmp isvar", "eval2 jsr isletc|bcs isvar"),
+        ("cmp #pi|bne qdot", "cmp #pi|bne nonpi"),
+        # A $ selects the hex parser. The carry with which CHRGET marks
+        # digits survives STY/DEX, so the digit path is taken first and
+        # CMP may destroy the flag. The leading sign is tested for +
+        # first: a minus stores SGNFLG (X = $FF) and falls into FINC.
+        ("bpl finzlp|bcc findgq|cmp #'-'|bne qplus|stx sgnflg|beq finc|qplus cmp #'+'|bne fin1|finc jsr chrget",
+         "bpl finzlp|bcc findig|cmp #'$'|bne :+|jmp basic_hex|: "
+         "cmp #'+'|beq finc|cmp #'-'|bne fin1|stx sgnflg|finc jsr chrget"),
+        # The exponent sign is a token in program text ($AA/$AB) and a
+        # character in direct mode. Both spellings are needed. A minus
+        # token falls through with carry set for ROR EXPSGN.
+        # The decimal point is toggled inside FIN1: after the second one
+        # CMP #'E' ends the number. TENEXP is loaded before the sign
+        # test, so a negative exponent is negated in place and falls
+        # into FINE1 without a JMP.
+        ("fin1 cmp #'.'|beq findp|cmp #'E'|bne fine|jsr chrget|bcc fnedg1|"
+         "cmp #minutk|beq finec1|cmp #'-'|beq finec1|cmp #plustk|beq finec|cmp #'+'|beq finec|bne finec2|"
+         "finec1 ror expsgn|finec jsr chrget|fnedg1 bcc finedg|"
+         "finec2 bit expsgn|bpl fine|lda #0|sec|sbc tenexp|jmp fine1|"
+         "findp ror dptflg|bit dptflg|bvc finc|fine lda tenexp",
+         "fin1 cmp #'.'|bne :+|ror dptflg|bit dptflg|bvc finc|: "
+         "cmp #'E'|bne finec2|jsr chrget|bcc finedg|"
+         "cmp #'+'|beq finec|cmp #plustk|beq finec|cmp #'-'|beq finec1|cmp #minutk|bne finec2|"
+         "finec1 ror expsgn|finec jsr chrget|bcc finedg|"
+         "finec2 lda tenexp|bit expsgn|bpl fine1|eor #$ff|clc|adc #1"),
         ("ora #128|sta subflg|jsr ptrgt2", "tax|ora #128|sta subflg|sta varnam|txa|jsr ptrgt2"),
         ("inloop jsr getdest|lda txtptr|ldy txtptr+1|sta vartxt|sty vartxt+1|ldx inpptr|ldy inpptr+1|stx txtptr|sty txtptr+1|jsr chrgot",
          "inloop jsr getdest|jsr swapinput"),
@@ -147,7 +172,6 @@ def basic(text):
         ("eval jmp (ieval)", "getstr lda txtptr|ldy txtptr+1|adc #0|bcc :+|iny|: rts|eval jmp (ieval)"),
         ("jsr fout|jsr strlit|jsr strprt", "jsr fout|jsr strout"),
         ("jsr iodone|jmp data", "jsr iodone|nodata jmp data"),
-        ("jsr chkcom|jsr getbyt", "jsr combyt"),
         # Share common parser sequences. CHRGET returns carry clear for a digit.
         ("jsr chrget|jsr linget", "jsr linenum"),
         ("linget ldx #0", "linenum jsr chrget|linget ldx #0"),
@@ -191,7 +215,7 @@ def basic(text):
         ("notop jsr ayint", "equal lda #$b2|bne synchr|notop jsr ayint"),
         # Both CAT and LEFT$/MID$/RIGHT$ free the descriptor in DSCPNT.
         ("lda dscpnt|ldy dscpnt+1|jsr fretmp", "jsr freedesc"),
-        ("movins ldy #0", "freedesc lda dscpnt|ldy dscpnt+1|jmp fretmp|movins ldy #0"),
+        ("movins lda strng1", "freedesc lda dscpnt|ldy dscpnt+1|jmp fretmp|movins lda strng1"),
         ("bne bserr|jmp getdef", "bne bserr|beq getdef"),
         # REASON (first dimension) and UMULT (later ones) both clear
         # carry. The subscript check also enters INLPN1 via BCC.
@@ -199,6 +223,15 @@ def basic(text):
         ("inlpn1 lda curtol+1|ora curtol|clc", "inlpn1 lda curtol+1|ora curtol"),
         # A positive decimal position starts directly with a digit.
         ("stx deccnt|txa|beq fout39|bpl fout8", "stx deccnt|dex|bpl fout8|inx"),
+        # 999999999 is handled like its neighbours: FADDH rounds it to
+        # ...999.5 and QINT truncates back, so the exact match is not needed.
+        ("lda #<n9999|ldy #>n9999|jsr fcomp|beq bigges|bpl fout9",
+         "lda #<nmil|ldy #>nmil|jsr fcomp|bpl fout9"),
+        ("n9999 .byt $9e,$6e,$6b,$27,$fd", ""),
+        # FADD ends with NORMAL's LDY #0 (or MOVFA, entered with Y = 0), so
+        # the zero-page TEMP registers need no high byte after an addition.
+        ("jsr poly1|lda #<tempf1|ldy #>tempf1|jmp fmult", "jsr poly1|lda #<tempf1|jmp fmult"),
+        ("jsr fadd|lda #<tempf2|ldy #>tempf2|dec degree", "jsr fadd|lda #<tempf2|dec degree"),
         # Bias the exponent by 128. $ff is the exceptional case.
         ("lda integr|clc|adc #$81|beq gomldv|sec|sbc #1",
          "lda integr|eor #$80|cmp #$ff|beq gomldv"),
@@ -214,7 +247,10 @@ def basic(text):
         # for MOVFA1 when raising a negative base to an integer power.
         ("jsr fcomp|bne fpwr1|tya|ldy integr", "jsr fcomp|bne fpwr1|ldy integr"),
         # Move the prologue of TAN while keeping its tail at $E2D0.
-        ("sty facsgn|lda tansgn|jsr cosc", "sty facsgn|jmp tantail|tantail lda tansgn|jsr cosc"),
+        # TANTAIL keeps the sign on the stack and enters SIN1 by a jump, so
+        # the final RTS of POLY returns into TANPRO, where POLY leaves Y = 0.
+        ("sty facsgn|lda tansgn|jsr cosc|lda #<tempf3|ldy #>tempf3|jmp fdiv|cosc pha|jmp sin1",
+         "sty facsgn|jsr tantail|lda #<tempf3|jmp fdiv|tantail lda tansgn|pha|jmp sin1"),
         # Keep CHRGET's second SEC: without it SBC #$D0 borrows for every
         # character below '0', and the zero terminator would come back as
         # $FF with carry clear, as if it were a digit.
@@ -258,6 +294,9 @@ def basic(text):
         # REASON always returns at once when INITMS runs (TXTTAB is below
         # FRETOP); the pair of registers is overwritten right afterwards.
         ("initms lda txttab|ldy txttab+1|jsr reason", "initms"),
+        ("lda #0|sta bits|sta channl|sta lastpt+1|ldx #1",
+         "inx|stx bits|stx channl|stx lastpt+1|inx"),
+        ('.byt 13,13," 64K RAM SYSTEM  ",0|.byt 0', '.byt 13,13," 64K RAM SYSTEM  ",0'),
         ("ldx #5|lda varnam|bpl notfl1|dex|notfl1 lda varnam+1|bpl stoml1|dex|dex",
          "jsr itemsize"),
     )
@@ -277,10 +316,11 @@ BLOCKS = {
     "negfac": ("negfac", "incfac"), "raddc": ("raddc", "rnd"),
     "rmulc": ("rmulc", "raddc"), "mov3f": ("mov3f", "movfm"),
     "freedesc": ("freedesc", "movins"),
-    "weights": ("weights", "cksma0"), "iscomma": ("iscomma", "snerr"), "n0999": ("n0999", "n9999"),
+    "weights": ("weights", "cksma0"), "iscomma": ("iscomma", "snerr"), "n0999": ("n0999", "nmil"),
     "words": ("words", "fremes"), "fndfor": ("fndfor", "bltu"), "tryagn": ("tryagn", "getdest"),
-    "sqr20": ("sqr20", "neghlf"), "neghlf": ("neghlf", "log2"), "n9999": ("n9999", "nmil"),
+    "sqr20": ("sqr20", "neghlf"), "neghlf": ("neghlf", "log2"),
     "incfac": ("incfac", "overr"), "tanpro": ("tan", "tantail"),
+    "basic_hex": ("basic_hex", "numins"),
 }
 
 # Segments of the inline assembler (src/inline.s), placed like blocks.
@@ -294,23 +334,23 @@ SEGMENTS = {"ENCODE", "LOOKUP", "ADDRESS", "ASM", "OPERAND", "IDENTIFIER",
 # `python3 tools/native.py --measure` prints the room of every slot and
 # `--pack` re-solves the assignment with OR-Tools.
 slots = {
-    "bltu": ["log2", "n32768", "ENCODE", 1],
+    "bltu": ["ENCODE", 1],
     "list": ["itemsize"],
     "ngone": ["rmulc", "restor"],
     "let": ["fndfor"],
     "printn": ["weights"],
-    "strout": ["n9999"],
+    "strout": ["neghlf"],
     "outspc": ["getdest"],
     "frmnum": ["ADDRESS"],
     "eval": ["exignt"],
-    "qdot": [3],
+    "qdot": [4],
     "notop": [2],
-    "orop": ["swapinput", "raddc"],
+    "orop": ["swapinput", "raddc", "basic_hex"],
     "ptrget": ["sqr05", 1],
-    "flpint": ["fr4", "pi2", "OP_letter0"],
+    "flpint": ["accum16"],
     "fre": ["bvtrs"],
-    "frestr": ["OPERAND", 3],
-    "gtbytc": ["backchar"],
+    "frestr": ["OPERAND", "backchar", 3],
+    "gtbytc": [],
     "fsub": ["cksma0"],
     "fadd": ["inputchan"],
     "log": ["nmil", "ASM"],
@@ -320,14 +360,15 @@ slots = {
     "qint": ["freedesc"],
     "int": ["logcn2"],
     "inprt": ["n0999", "words"],
-    "sqr": ["cat", "setend", "shiftr"],
-    "fpwrt1": ["neghlf"],
-    "rnd": ["tanpro", "conversions"],
+    "sqr": ["cat", "setend", "shiftr", 2],
+    "finlog": [],
+    "fpwrt1": ["log2"],
+    "rnd": ["tanpro", 3],
     "cos": ["negfac", 1],
-    "tantail": ["IDENTIFIER", 2],
-    "atn": ["incfac"],
+    "tantail": ["IDENTIFIER", "conversions"],
+    "atn": ["incfac", "pi2", "fr4"],
     "panic": ["iscomma"],
-    "$tail": ["accum16", "LOOKUP"],
+    "$tail": ["LOOKUP", "OP_letter0", "n32768", 1],
 }
 TAIL_SLOT = "$tail"
 # A block that only works in one slot: ERRDIR reaches the RTS inside the
@@ -480,7 +521,7 @@ kernal_areas = [
     (0xe9ff, 0xea31, "CLEARLINE ERRMSG WEIGHTSMID TEN"),
     (0xea31, 0xed09, "KEYBOARD KEYS OP_patterns"),
     (0xed09, 0xeebb, "SERIAL"),
-    (0xeebb, 0xf69b, "RS232 MESSAGES CHANNEL INMSG OP_bases SHORTMSG OP_offsets"),
+    (0xeebb, 0xf69b, "RS232 MESSAGES CHANNEL INMSG OP_bases SHORTMSG OP_offsets PI"),
     (0xf69b, 0xf72c, "TIME ERROR"),
     (0xf72c, 0xf8e2, "TAPE RADICES CHECKSUM SPECIAL"),
     (0xf8e2, 0xfce2, "TAPEIRQ"),

@@ -11,44 +11,49 @@ morlin bcs ongrts
     bcs snerr3
     jsr decsafe
     jmp morlin
-; Line numbers enter at DECSAFE. The assembler also accepts powers
-; of two. Check for overflow, including the final digit of 65536.
-accum16 cpx #10
+; Line numbers enter at DECSAFE with X = 0 (LINNUM). The number parser
+; of the assembler and of BASIC hex literals enters ACCUM16, which selects
+; FACMOH: FACMO (VALUE): LINNUM may still hold a pending POKE address.
+; The radix comes from the parser, powers of two share one shift loop.
+; Check for overflow, including the final digit of 65536.
+accum16 ldx #facmoh-linnum
+    ldy z:radix
+    cpy #10
     beq decimal
     pha
-    txa
+    tya
 :   lsr
     bcs adddigit
-    asl linnum
-    rol linnum+1
+    asl linnum,x
+    rol linnum+1,x
     bcc :-
 numoverflow jmp fcerr
-decimal ldy linnum+1
+decimal ldy linnum+1,x
     ; At most $19ff before scaling: the product by five fits in
     ; 16 bits. Only doubling and adding the digit can still overflow.
     cpy #26
     bcs numoverflow
 decsafe pha
-    lda linnum
+    lda linnum,x
     asl
-    rol linnum+1
+    rol linnum+1,x
     asl
-    rol linnum+1
+    rol linnum+1,x
     ; Multiply by five, then double. Keep the high byte in A.
-    adc linnum
-    sta linnum
+    adc linnum,x
+    sta linnum,x
     tya
-    adc linnum+1
-    asl linnum
+    adc linnum+1,x
+    asl linnum,x
     rol
-    sta linnum+1
+    sta linnum+1,x
     bcs numoverflow
 adddigit pla
     clc
-    adc linnum
-    sta linnum
+    adc linnum,x
+    sta linnum,x
     bcc :+
-    inc linnum+1
+    inc linnum+1,x
     beq numoverflow
 :   jmp chrget
 
@@ -94,6 +99,24 @@ saveit php
 
 ; EVAL has just checked the first character and reset X. Skip the
 ; repeated CHRGOT and letter checks on the variable-read path.
+;@ pival qdot
+; Only test for '$' after excluding decimal digits, letters and pi.
+; FIN converts the hex literal for expressions, READ, INPUT and VAL.
+nonpi cmp #'$'
+    beq eval1
+    .pushseg
+    .segment "PI"
+pival .byt $82,$49,$0f,$da,$a1
+    .popseg
+
+;@ numins numins
+basic_hex jsr parse_hex
+    lda facmo
+    sta facho
+    ldx #$90                    ; high * 256 + low, unsigned: $FFFF is 65535
+    sec
+    jmp floatc
+
 ;@ tstrom qstatv
 isvar stx dimflg
     sta varnam

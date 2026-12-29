@@ -184,6 +184,36 @@ def external_fac():
     print("External FAC loads, stores, both $BBCE paths and clock conversions OK")
 
 
+def tokenize(machine, line):
+    """Run the ROM tokenizer exactly once, measuring only NCRNCH."""
+    m = machine.memory
+    m[0x200:0x280] = line.ljust(128, b"\0")
+    m[0x7a:0x7c] = b"\0\x02"
+    start = machine.cpu.processorCycles
+    assert machine.call("ncrnch") is None
+    cycles = machine.cpu.processorCycles - start
+    return bytes(m[0x200:0x280]).split(b"\0", 1)[0], cycles
+
+
+def tokenizer():
+    stock, native = Machine(""), Machine("native")
+    for line in (b'X=255:Y=255', b'PRINT "A:B";:PRINT 1;', b'DATA 1,"A:B",2:READ A,B$,C',
+                 b'REM :?12;', b'?A$;MID$(A$,1);3', b'FORI=1TO10:NEXT', b'X=2:?XOR1;XAND1',
+                 b'X=[FF]OR1:Y=[CDEF]AND1', b'P\xD2"A";:G\xCF20', b'IF X<>0 THEN 20'):
+        assert tokenize(stock, line)[0] == tokenize(native, line)[0], line
+    # The separator should cost about as much as another digit. A failed
+    # search of the V2 keyword table costs over 5000 cycles (#14).
+    for machine in (stock, native):
+        baseline = tokenize(machine, b"X=255")[1]
+        for ch in b"0123456789:;":
+            line = b"X=255" + bytes([ch])
+            tokens, cycles = tokenize(machine, line)
+            assert tokens == b"X\xb2255" + bytes([ch]) and cycles - baseline < 150, line
+    for line in (b'!LDA #$FF;:PRINT', b'!TEXT "DATA;FOR"', b'!ORG $C000'):
+        assert tokenize(native, line)[0] == line, line
+    print("BASIC tokens, separators and verbatim assembler lines OK")
+
+
 def editor():
     rng = Random(6410)
     keys = [13, 145, 20, 148, 18, 19, 17, 29, 157]
@@ -376,6 +406,7 @@ def hex_val():
 if __name__ == "__main__":
     external_fac()
     arithmetic()
+    tokenizer()
     editor()
     memory_moves()
     external_moves()

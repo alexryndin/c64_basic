@@ -7,13 +7,21 @@ kloop lda bufofs,x
     cmp #pi
     beq stuffh
     bne skiphi
-; Quoted strings and DATA have already been handled. Outside them,
-; copy the rest of an assembler line verbatim, as for REM.
+; Copy digits, ':' and ';' without searching the keyword table. The
+; preceding CMP #'?' leaves carry clear for everything below '?'.
+; Anything above '?' still falls outside the range with carry set.
 ;@ kloop1 mustcr
-kloop1 jsr chrgot+3
+kloop1 jsr copychar
     bcc stuffh
+    ; Quoted strings and DATA have already been handled. Outside
+    ; them, copy the rest of an assembler line verbatim, as for REM.
     eor #'!'
     beq asmtext
+;@ crunch crunch
+copychar sbc #'0'-1
+    cmp #'<'-'0'
+    lda endchr
+    rts
 ;@ nodatt str1
 ; Only REM can give zero here. It sorts after DATA, hence C is set.
 nodatt sbc #remtk-$3a

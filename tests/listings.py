@@ -3,10 +3,10 @@
 Every listing is tokenized, put on a disk and run with one generic sequence
 of answers: `1` RETURN for INPUT and a space for GET. Compare screen,
 program text, variables, arrays and strings at every common stop. Report
-matching BASIC errors separately. For clock and hardware random inputs,
-report state differences even if the sequence of stops is identical. In
-p0151.bas the VIC-II sprite collision latch determines the next GET line;
-compare a fixed number of inputs with that hardware read replayed.
+matching BASIC errors separately. If a known clock- or hardware-dependent
+listing differs, replay just those inputs and require matching state. In
+p0151.bas the VIC-II sprite collision latch determines the next GET line,
+so replay it from the outset and compare a fixed number of inputs.
 
 usage: python3 tests/listings.py [fragment of a listing's name ...]
 """
@@ -46,6 +46,15 @@ TIMING = re.compile(r"\bti\b|rnd\s*\(\s*[0.]\s*\)"
 # RND(X) with an X that the listing never assigns is RND(0) as well.
 NEVER_SET = r"rnd\s*\(\s*([a-z]\w*)\s*\)"
 REGIONS = ("screen", "pointers", "program", "variables", "arrays", "strings")
+# RND(0) is recorded by the monitor itself. For the other inputs, stop
+# immediately after the relevant hardware read, before BASIC uses it.
+INPUTS = {
+    "p0063.bas": {}, "p0064.bas": {},
+    "8reactiontester.bas": {"clock": True},
+    "p0151.bas": {"peek": 0xd01e},                    # VIC-II sprite collisions
+    "p0171b.bas": {"peek": 0xd01e, "clock": True},
+    "p203.bas": {"peek": 0xd41b}, "p205.bas": {"peek": 0xd41b},  # SID oscillator 3
+}
 
 
 def fetch(name):
@@ -92,7 +101,7 @@ def disk(name, path, prg):
     return stem, image
 
 
-def play(rom, image, stem, limit=LIMIT, collisions=None):
+def play(rom, image, stem, limit=LIMIT, samples=None, *, clock=False, peek=None):
     """Run until the next question or the end; answer; repeat. Return the stops."""
     machine = Machine(rom, disk=image, keybuf='load"*",8\\nrun\\n', limit=limit,
                       log=OUT / f"{stem}-{rom or 'stock'}.log")
@@ -101,13 +110,15 @@ def play(rom, image, stem, limit=LIMIT, collisions=None):
     kinds = {input_pc: "input", get_pc: "get", end_pc: "end", error_pc: "error"}
     stops = []
     try:
-        if collisions is not None:
-            # Stop after LDA (POKER),Y and before TAY in PEEK. Record
-            # only $D01E, leaving every other PEEK and RND(1) independent.
-            machine.sources["collision"] = symbol(rom, "getcon") + 2
-            machine.conditions["collision"] = "(@ram:$14 == $1e) && (@ram:$15 == $d0)"
-            if rom:
-                machine.replay = {"collision": iter(collisions)}
+        if clock:
+            machine.sources["clock"] = 0xaf87  # PACKCLOCK, just after JSR RDTIM
+            machine.registers["clock"] = ("a", "x", "y")
+        if peek is not None:
+            # LDA (POKER),Y has just read the matching byte into A.
+            machine.sources["peek"] = symbol(rom, "getcon") + 2
+            machine.conditions["peek"] = f"(@ram:$14 == ${peek & 255:02x}) && (@ram:$15 == ${peek >> 8:02x})"
+        if rom and samples is not None:
+            machine.replay = {key: iter(values) for key, values in samples.items()}
         for _ in range(QUESTIONS):
             dump = OUT / f"{stem}-{rom or 'stock'}.bin"
             try:
@@ -124,11 +135,11 @@ def play(rom, image, stem, limit=LIMIT, collisions=None):
             if kind not in ("input", "get"):
                 break
             machine.keys(b"1\r" if kind == "input" else b" ")
-        if collisions is not None:
+        if samples is not None:
             if rom:
                 machine.check_replay()
             else:
-                collisions.extend(machine.samples["collision"])
+                samples.update(machine.samples)
     finally:
         machine.close()
     return stops
@@ -160,7 +171,7 @@ def timing_dependent(text):
     return False
 
 
-def compare(text, stock, native):
+def compare(text, stock, native, *, replayed=False):
     """Return (verdict, detail). The stock machine decides what is compared."""
     timed = False
     # A program that never ends asks as many questions as fit into the time:
@@ -180,7 +191,7 @@ def compare(text, stock, native):
         here, there = regions(left), regions(right)
         for region in REGIONS:
             if here[region] != there[region]:
-                if region != "program" and timing_dependent(text):
+                if not replayed and region != "program" and timing_dependent(text):
                     timed = True
                     continue
                 where = next(i for i in range(max(len(here[region]), len(there[region])))
@@ -189,6 +200,25 @@ def compare(text, stock, native):
                                 f"screen stock: {display(left)[-90:]!r} native: {display(right)[-90:]!r}")
     verdict = "SAME_ERROR" if stock[-1][0].startswith("error:") else "SAME"
     return ("TIMING" if timed else verdict), display(stock[-1][2]).strip()[-70:]
+
+
+def replay(text, image, stem, filename):
+    samples = {}
+    stock = play("", image, stem, 3 * LIMIT, samples, **INPUTS[filename])
+    native = play("native", image, stem, 3 * LIMIT, samples, **INPUTS[filename])
+    if not samples or any(stops[-1][0] == "limit" for stops in (stock, native)):
+        return "DIFF", "missing hardware samples or incomplete replay"
+    if filename == "p0151.bas" and any(
+            len(stops) != QUESTIONS or any(k != "get" for k, _, _ in stops) for stops in (stock, native)):
+        return "DIFF", f"expected {QUESTIONS} GETs on both machines"
+    verdict, detail = compare(text, stock, native, replayed=True)
+    if verdict == "SAME":
+        labels = {"rnd": "RND(0)", "clock": "RDTIM"}
+        if "peek" in samples:
+            labels["peek"] = f"PEEK ${INPUTS[filename]['peek']:04X}"
+        counts = ", ".join(f"{labels[key]}: {len(values)}" for key, values in samples.items())
+        return "REPLAY", f"matched stops: {len(stock)}; inputs: {counts}"
+    return verdict, detail
 
 
 def run(item):
@@ -200,18 +230,7 @@ def run(item):
         return name, path.name, "SKIP", f"petcat: {str(error).strip()[-80:]}"
     try:
         if name == "c64-listings" and path.name == "p0151.bas":
-            # At different CPU speeds the same sprites can collide one
-            # poll earlier. Run to the same input count, including restarts.
-            collisions = []
-            stock = play("", image, stem, 3 * LIMIT, collisions)
-            native = play("native", image, stem, 3 * LIMIT, collisions)
-            if any(len(stops) != QUESTIONS or any(k != "get" for k, _, _ in stops)
-                   for stops in (stock, native)):
-                return name, path.name, "DIFF", f"expected {QUESTIONS} GETs on both machines"
-            verdict, detail = compare(text, stock, native)
-            if verdict == "SAME":
-                return name, path.name, "REPLAY", f"{QUESTIONS} stops matched with {len(collisions)} VIC-II reads"
-            return name, path.name, verdict, detail
+            return name, path.name, *replay(text, image, stem, path.name)
         stock, native = play("", image, stem), play("native", image, stem)
         # A run may finish just beyond the cut-off (e.g. p0016). Give the
         # slower run one more chance to reach the same end or input count.
@@ -220,9 +239,11 @@ def run(item):
                 stock = play("", image, stem, 2 * LIMIT)
             else:
                 native = play("native", image, stem, 2 * LIMIT)
+        verdict, detail = compare(text, stock, native)
+        if verdict == "TIMING" and path.name in INPUTS:
+            verdict, detail = replay(text, image, stem, path.name)
     except Exception as error:           # emulator died, monitor problem, ...
         return name, path.name, "ERROR", repr(error)[:150]
-    verdict, detail = compare(text, stock, native)
     return name, path.name, verdict, detail
 
 

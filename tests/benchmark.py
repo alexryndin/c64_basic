@@ -1,6 +1,9 @@
 """Time identical BASIC programs on stock and native PAL C64s in VICE."""
+import json
+from pathlib import Path
 import re
 import subprocess
+import sys
 
 from vice import environment, firmware, symbol, workspace
 
@@ -83,15 +86,21 @@ def measure(rom, source):
     return int(cycles[0]), (ram[0x400:0x7e8], ram[0x801:variables], ram[variables:end], ram[heap:])
 
 
-def main():
+BASELINE = Path("tests/benchmark-baseline.json")
+# A workload may get at most this much slower than the recorded build before
+# `make benchmark` fails. Stock comparisons are exact: no workload may be slower.
+BUDGET = 0.02
+
+
+def main(record=False):
     print(f'{"Setup":17} {"Workload":17} {"Stock":>10} {"Native":>10} {"Stock s":>8} {"Native s":>8} {"Speed":>7}')
-    timings = []
+    results = {}                 # "setup|workload" -> (stock cycles, native cycles)
     literals = []
     for setup, body, source in programs():
         stock, expected = measure("", source)
         native, actual = measure("native", source)
         assert actual == expected, f"Screen, variables or strings differ: {source}"
-        timings.append((native/stock-1, body))
+        results[f"{setup}|{body}"] = stock, native
         print(f"{setup:17} {body:17} {stock:10} {native:10} "
               f"{stock/PAL_HZ:8.3f} {native/PAL_HZ:8.3f} {stock/native:6.3f}x")
         if body in LITERALS:
@@ -103,14 +112,63 @@ def main():
                 _, run, output = screen.rpartition(b"\x12\x15\x0e")
                 assert run and output.strip(b" ") == body[2:].encode(), (body, screen)
             assert expected[2:] == result[2:], (body, other)
+            results[f"{setup}|{other}"] = stock, cycles
             literals.append((body, other, stock, native, cycles))
-    worst, name = max(timings)
-    faster = sum(delta < 0 for delta, _ in timings)
-    print(f"{len(timings)} matching results, {faster} faster. Lowest speed: {name} {1/(1+worst):.3f}x")
     print("Literal loops relative to stock decimal BASIC V2:")
     for body, other, stock, native, cycles in literals:
         print(f"{body:8} {stock/native:.3f}x  {other:8} {stock/cycles:.3f}x")
 
+    def name(key):
+        return " ".join(filter(None, key.split("|")))
+
+    slower = [key for key, (stock, native) in results.items() if native >= stock]
+    margins = sorted(results, key=lambda key: results[key][1] / results[key][0], reverse=True)
+    print(f"{len(results)} matching results, {len(results) - len(slower)} faster than stock. "
+          f"Smallest margins, native cycles saved:")
+    for key in margins[:10]:
+        stock, native = results[key]
+        print(f"  {name(key):32} {stock/native:7.3f}x  {stock - native:+8d}")
+    if record:
+        BASELINE.write_text(json.dumps({
+            "note": "Cycles per workload on PAL in VICE 3.10, recorded by `make bench-baseline`. "
+                    "`make benchmark` fails when a workload gets more than `budget` slower.",
+            "budget": BUDGET,
+            "workloads": {key: {"stock": stock, "native": native} for key, (stock, native) in results.items()},
+        }, indent=1) + "\n")
+        print(f"Recorded {len(results)} workloads in {BASELINE}")
+        return
+    failures = []
+    if slower:
+        failures.append("slower than stock: " + ", ".join(name(key) for key in slower))
+    if BASELINE.exists():
+        baseline = json.loads(BASELINE.read_text())
+        recorded, budget = baseline["workloads"], baseline.get("budget", BUDGET)
+        lost, won, same = [], [], 0
+        for key, (stock, native) in results.items():
+            if key not in recorded:
+                continue
+            before = recorded[key]["native"]
+            if native > before * (1 + budget):
+                lost.append((key, before, native))
+            elif native < before * (1 - budget):
+                won.append((key, before, native))
+            else:
+                same += 1
+        new = [key for key in results if key not in recorded]
+        gone = [key for key in recorded if key not in results]
+        print(f"Against {BASELINE.name} (budget {budget:.0%}): {same} within budget, "
+              f"{len(won)} faster, {len(lost)} slower, {len(new)} new, {len(gone)} removed")
+        for key, before, native in lost:
+            print(f"  slower: {name(key):32} {before:9d} -> {native:9d}  {(native / before - 1):+.1%}")
+        for key, before, native in won:
+            print(f"  faster: {name(key):32} {before:9d} -> {native:9d}  {(native / before - 1):+.1%}")
+        if lost:
+            failures.append("slower than the recorded build: " + ", ".join(name(key) for key, _, _ in lost))
+    else:
+        print(f"No {BASELINE} yet: run `make bench-baseline` to record the current build.")
+    if failures:
+        sys.exit("FAIL: " + "; ".join(failures))
+
 
 if __name__ == "__main__":
-    main()
+    main(record="--record" in sys.argv)

@@ -4,16 +4,21 @@ CA := $(BIN)/ca65
 LD := $(BIN)/ld65
 VICE := /usr/share/vice/C64
 
-.PHONY: all bootstrap original prototype size test run compact cartridge demo native test-native run-native benchmark test-games test-pirates test-listings test-replay
-.PHONY: tests test-differential test-colour
+.PHONY: all bootstrap original prototype size test test-quick run compact cartridge demo native test-native run-native
+.PHONY: benchmark bench-baseline test-games test-pirates test-listings test-replay
+.PHONY: test-differential test-colour
 .DELETE_ON_ERROR:
 all: native prototype cartridge size
 
 # Share one ROM build and serialize the suites even under make -j. The
 # games share downloads and the listings runner starts its own VICE pool.
-.NOTPARALLEL: tests
-tests: test demo test-differential benchmark test-games test-replay test-colour test-listings test-pirates
-	@echo "All scheduled suites finished. See listing counts and Pirates! status above."
+.NOTPARALLEL: test
+test: test-quick demo test-differential benchmark test-games test-replay test-colour test-listings test-pirates
+	@echo "All scheduled suites finished. See the benchmark's slowest workloads, listing counts and Pirates! status above."
+
+# Minutes: every build in VICE plus direct comparisons with the stock ROMs.
+test-quick: all compact test-native
+	python3 -u tests/vice.py
 
 build/py65/py65-1.2.0.dist-info/METADATA: | build
 	python3 -m pip install --target build/py65 --upgrade py65==1.2.0
@@ -53,6 +58,10 @@ run-native: native
 
 benchmark: native
 	python3 -u tests/benchmark.py
+
+# Accept the current timings as the reference for later runs of `make benchmark`.
+bench-baseline: native
+	python3 -u tests/benchmark.py --record
 
 test-games: native
 	python3 -u tests/games.py
@@ -116,9 +125,6 @@ build/compact.bin: build/basic.bin src/messages.s build/messages.bin tools/compa
 	$(LD) -t none -S 0xa19e -o build/messages.patch build/messages.o
 	python3 tools/compact.py
 	python3 $(ROM)/checksum.py --new $@ 0xa0 0x1f52
-
-test: all compact test-native
-	python3 -u tests/vice.py
 
 run: original cartridge
 	python3 tests/vice.py --interactive

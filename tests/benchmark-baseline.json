@@ -1,0 +1,186 @@
+{
+ "note": "Cycles per workload on PAL in VICE 3.10, recorded by `make bench-baseline`. `make benchmark` fails when a workload gets more than `budget` slower.",
+ "budget": 0.02,
+ "workloads": {
+  "|FOR/NEXT": {
+   "stock": 1031312,
+   "native": 1011652
+  },
+  "|S=S+I": {
+   "stock": 3519913,
+   "native": 3342622
+  },
+  "|S=S+1": {
+   "stock": 3932486,
+   "native": 3695534
+  },
+  "A=3:B=2|X=A+B": {
+   "stock": 3427205,
+   "native": 3276765
+  },
+  "A=3:B=2|X=A-B": {
+   "stock": 3596278,
+   "native": 3479325
+  },
+  "A=3:B=2|X=A*B": {
+   "stock": 4374222,
+   "native": 4139274
+  },
+  "A=1.23:B=4.56|X=A*B": {
+   "stock": 5613227,
+   "native": 5280361
+  },
+  "A=1:B=3|X=A/B": {
+   "stock": 5877904,
+   "native": 5559206
+  },
+  "A=1|X=A-A": {
+   "stock": 3527836,
+   "native": 3402339
+  },
+  "A=123.75|X=INT(A)": {
+   "stock": 3332276,
+   "native": 3231464
+  },
+  "A=1|X=EXP(A)": {
+   "stock": 27402522,
+   "native": 26676786
+  },
+  "A=2|X=SQR(A)": {
+   "stock": 49765383,
+   "native": 48605709
+  },
+  "A=1|X=SIN(A)": {
+   "stock": 29005378,
+   "native": 28082299
+  },
+  "|PRINT I;": {
+   "stock": 14895336,
+   "native": 14471316
+  },
+  "|PRINT \"A\";": {
+   "stock": 2648681,
+   "native": 2631859
+  },
+  "|POKE 1024,65": {
+   "stock": 8908529,
+   "native": 4105252
+  },
+  "A=1024:B=65|POKE A,B": {
+   "stock": 3425973,
+   "native": 3153056
+  },
+  "A=123.75|A$=STR$(A)": {
+   "stock": 10593508,
+   "native": 10290058
+  },
+  "A=3|X=A": {
+   "stock": 2338166,
+   "native": 2219014
+  },
+  "DIM A(1000)|A(I)=I": {
+   "stock": 4627319,
+   "native": 4242425
+  },
+  "A=4|X=LOG(A)": {
+   "stock": 23168973,
+   "native": 22461382
+  },
+  "A=1|X=ATN(A)": {
+   "stock": 42337950,
+   "native": 41442273
+  },
+  "A=1024|X=PEEK(A)": {
+   "stock": 3520695,
+   "native": 3371809
+  },
+  "A%=1|X%=A%+1": {
+   "stock": 4613754,
+   "native": 4358696
+  },
+  "A$=\"HELLO\"|B$=A$+A$": {
+   "stock": 3628641,
+   "native": 3527415
+  },
+  "A$=\"123.75\"|X=VAL(A$)": {
+   "stock": 13434139,
+   "native": 10443393
+  },
+  "DIM A$(100)|X=FRE(0)": {
+   "stock": 9321752,
+   "native": 9177934
+  },
+  "|X=0": {
+   "stock": 2706557,
+   "native": 2421198
+  },
+  "|X=[0]": {
+   "stock": 2706557,
+   "native": 2410101
+  },
+  "|X=1": {
+   "stock": 2734895,
+   "native": 2552391
+  },
+  "|X=[1]": {
+   "stock": 2734895,
+   "native": 2540912
+  },
+  "|X=255": {
+   "stock": 5011120,
+   "native": 2589282
+  },
+  "|X=[FF]": {
+   "stock": 5011120,
+   "native": 2470011
+  },
+  "|X=49152": {
+   "stock": 7423185,
+   "native": 2815302
+  },
+  "|X=[C000]": {
+   "stock": 7423185,
+   "native": 2757753
+  },
+  "|X=65535": {
+   "stock": 7704612,
+   "native": 4050992
+  },
+  "|X=[FFFF]": {
+   "stock": 7704612,
+   "native": 2745509
+  },
+  "|multiline FOR": {
+   "stock": 1069278,
+   "native": 1064018
+  },
+  "|GOSUB/RETURN": {
+   "stock": 2469488,
+   "native": 2452052
+  },
+  "|IF/GOTO": {
+   "stock": 9079537,
+   "native": 6184618
+  },
+  "|READ/RESTORE": {
+   "stock": 4328511,
+   "native": 4085457
+  },
+  "DIM A(5000)|X=Y": {
+   "stock": 3790616,
+   "native": 3664725
+  },
+  "|prime sieve": {
+   "stock": 15979144,
+   "native": 14639432
+  },
+  "|string collection": {
+   "stock": 25822098,
+   "native": 24169280
+  },
+  "|Mandelbrot": {
+   "stock": 34006781,
+   "native": 32044191
+  }
+ }
+}

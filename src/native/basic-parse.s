@@ -76,7 +76,7 @@ number_syntax ldx #errsn
     bvc @error
     pla                         ; discard JSR PARSE_HEX
     pla
-:   jsr backchar
+:   jsr backzero
     lda (txtptr),y
     cmp #'['
     bne :-

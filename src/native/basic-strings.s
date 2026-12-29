@@ -111,16 +111,13 @@ dvar2 cpx hightr
     tya
     sbc hightr+1
     bcc dvarts
-    tya
 dvar3 stx hightr
-    sta hightr+1
+    sty hightr+1
     lda index
     ldx index+1
     sta grbpnt
     stx grbpnt+1
 dvarts lda #3
-    .byte $2c
-stepslot lda #4                 ; inline assembler symbol, pointer + PC
 stepdesc clc
     ldx index+1
     adc index
@@ -131,6 +128,11 @@ setdesc sta index
     stx index+1
     ldy #0
     rts
+
+; Only the assembler needs a four-byte stride. Keep the extra branch
+; off the path taken for every string descriptor during FRE(0).
+stepslot lda #4                 ; source pointer and PC
+    bne stepdesc
 
 ; CAT allocates its result before copying either operand. FRETMP returns
 ; the bytes even when a temporary isn't on top yet. After the right

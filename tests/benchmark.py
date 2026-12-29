@@ -88,7 +88,7 @@ def measure(rom, source):
 
 BASELINE = Path("tests/benchmark-baseline.json")
 # A workload may get at most this much slower than the recorded build before
-# `make benchmark` fails. Stock comparisons are exact: no workload may be slower.
+# `make benchmark` fails. Every workload must still beat stock.
 BUDGET = 0.02
 
 
@@ -117,18 +117,26 @@ def main(record=False):
     print("Literal loops relative to stock decimal BASIC V2:")
     for body, other, stock, native, cycles in literals:
         print(f"{body:8} {stock/native:.3f}x  {other:8} {stock/cycles:.3f}x")
+    check_results(results, record)
 
+
+def check_results(results, record=False):
     def name(key):
         return " ".join(filter(None, key.split("|")))
 
-    slower = [key for key, (stock, native) in results.items() if native >= stock]
+    no_gain = [key for key, (stock, native) in results.items() if native >= stock]
     margins = sorted(results, key=lambda key: results[key][1] / results[key][0], reverse=True)
-    print(f"{len(results)} matching results, {len(results) - len(slower)} faster than stock. "
+    print(f"{len(results)} matching results, {len(results) - len(no_gain)} faster than stock. "
           f"Smallest margins, native cycles saved:")
     for key in margins[:10]:
         stock, native = results[key]
         print(f"  {name(key):32} {stock/native:7.3f}x  {stock - native:+8d}")
+    failures = []
+    if no_gain:
+        failures.append("no speedup over stock: " + ", ".join(name(key) for key in no_gain))
     if record:
+        if failures:
+            sys.exit("FAIL: " + "; ".join(failures))
         BASELINE.write_text(json.dumps({
             "note": "Cycles per workload on PAL in VICE 3.10, recorded by `make bench-baseline`. "
                     "`make benchmark` fails when a workload gets more than `budget` slower.",
@@ -137,9 +145,6 @@ def main(record=False):
         }, indent=1) + "\n")
         print(f"Recorded {len(results)} workloads in {BASELINE}")
         return
-    failures = []
-    if slower:
-        failures.append("slower than stock: " + ", ".join(name(key) for key in slower))
     if BASELINE.exists():
         baseline = json.loads(BASELINE.read_text())
         recorded, budget = baseline["workloads"], baseline.get("budget", BUDGET)
@@ -156,6 +161,8 @@ def main(record=False):
                 same += 1
         new = [key for key in results if key not in recorded]
         gone = [key for key in recorded if key not in results]
+        if new or gone:
+            failures.append("workloads differ from the baseline: " + ", ".join(new + gone))
         print(f"Against {BASELINE.name} (budget {budget:.0%}): {same} within budget, "
               f"{len(won)} faster, {len(lost)} slower, {len(new)} new, {len(gone)} removed")
         for key, before, native in lost:
@@ -165,7 +172,7 @@ def main(record=False):
         if lost:
             failures.append("slower than the recorded build: " + ", ".join(name(key) for key, _, _ in lost))
     else:
-        print(f"No {BASELINE} yet: run `make bench-baseline` to record the current build.")
+        failures.append(f"missing {BASELINE}; restore it or run `make bench-baseline`")
     if failures:
         sys.exit("FAIL: " + "; ".join(failures))
 

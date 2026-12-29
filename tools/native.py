@@ -208,7 +208,8 @@ def basic(text):
         ("ldx txtptr|bne frmev1|dec txtptr+1|frmev1 dec txtptr", "jsr backchar"),
         ("ldx txtptr|bne finre2|dec txtptr+1|finre2 dec txtptr",
          "jsr backchar"),
-        ("frmevl jsr backchar", "backchar ldx txtptr|bne :+|dec txtptr+1|: dec txtptr|ldy #0|rts|frmevl jsr backchar"),
+        # Only the malformed-hex scan needs Y=0 for its indirect read.
+        ("frmevl jsr backchar", "backzero ldy #0|backchar ldx txtptr|bne :+|dec txtptr+1|: dec txtptr|rts|frmevl jsr backchar"),
         # Common signed mantissa and return paths.
         ("tax|lda #$ff|sta bits|jsr negfch|txa", "tay|lda #$ff|sta bits|jsr negfch|tya"),
         ("sta facsgn|eor argsgn|sta arisgn|lda facexp|jmp faddt",
@@ -336,7 +337,7 @@ BLOCKS = {
     "readint": ("readint", "let"),
     "fingo": ("fingo", "orop"),
     "number_error": ("number_error", "dv0err"),
-    "bvtrs": ("bvtrs", "conversions"), "backchar": ("backchar", "frmevl"),
+    "bvtrs": ("bvtrs", "conversions"), "backchar": ("backzero", "frmevl"),
     "log2": ("log2", "log"), "inputchan": ("inputchan", "get"), "pi2": ("pi2", "twopi"),
     "n32768": ("n32768", "weights"), "fmaptr": ("fmaptr", "flpint"), "exignt": ("exignt", "tryagn"),
     "negfac": ("negfac", "incfac"), "raddc": ("raddc", "rnd"),

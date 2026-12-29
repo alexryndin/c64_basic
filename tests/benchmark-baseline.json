@@ -8,147 +8,147 @@
   },
   "|S=S+I": {
    "stock": 3519913,
-   "native": 3342622
+   "native": 3340508
   },
   "|S=S+1": {
    "stock": 3932486,
-   "native": 3695534
+   "native": 3693079
   },
   "A=3:B=2|X=A+B": {
    "stock": 3427205,
-   "native": 3276765
+   "native": 3274796
   },
   "A=3:B=2|X=A-B": {
    "stock": 3596278,
-   "native": 3479325
+   "native": 3477367
   },
   "A=3:B=2|X=A*B": {
    "stock": 4374222,
-   "native": 4139274
+   "native": 4137080
   },
   "A=1.23:B=4.56|X=A*B": {
    "stock": 5613227,
-   "native": 5280361
+   "native": 5278502
   },
   "A=1:B=3|X=A/B": {
    "stock": 5877904,
-   "native": 5559206
+   "native": 5557167
   },
   "A=1|X=A-A": {
    "stock": 3527836,
-   "native": 3402339
+   "native": 3400351
   },
   "A=123.75|X=INT(A)": {
    "stock": 3332276,
-   "native": 3231464
+   "native": 3226941
   },
   "A=1|X=EXP(A)": {
    "stock": 27402522,
-   "native": 26676786
+   "native": 26672505
   },
   "A=2|X=SQR(A)": {
    "stock": 49765383,
-   "native": 48605709
+   "native": 48601735
   },
   "A=1|X=SIN(A)": {
    "stock": 29005378,
-   "native": 28082299
+   "native": 28078031
   },
   "|PRINT I;": {
    "stock": 14895336,
-   "native": 14471316
+   "native": 14469292
   },
   "|PRINT \"A\";": {
    "stock": 2648681,
-   "native": 2631859
+   "native": 2629663
   },
   "|POKE 1024,65": {
    "stock": 8908529,
-   "native": 4105252
+   "native": 4101234
   },
   "A=1024:B=65|POKE A,B": {
    "stock": 3425973,
-   "native": 3153056
+   "native": 3148685
   },
   "A=123.75|A$=STR$(A)": {
    "stock": 10593508,
-   "native": 10290058
+   "native": 10285593
   },
   "A=3|X=A": {
    "stock": 2338166,
-   "native": 2219014
+   "native": 2216921
   },
   "DIM A(1000)|A(I)=I": {
    "stock": 4627319,
-   "native": 4242425
+   "native": 4238309
   },
   "A=4|X=LOG(A)": {
    "stock": 23168973,
-   "native": 22461382
+   "native": 22456717
   },
   "A=1|X=ATN(A)": {
    "stock": 42337950,
-   "native": 41442273
+   "native": 41437675
   },
   "A=1024|X=PEEK(A)": {
    "stock": 3520695,
-   "native": 3371809
+   "native": 3367465
   },
   "A%=1|X%=A%+1": {
    "stock": 4613754,
-   "native": 4358696
+   "native": 4356642
   },
   "A$=\"HELLO\"|B$=A$+A$": {
    "stock": 3628641,
-   "native": 3527415
+   "native": 3525390
   },
   "A$=\"123.75\"|X=VAL(A$)": {
    "stock": 13434139,
-   "native": 10443393
+   "native": 10439053
   },
   "DIM A$(100)|X=FRE(0)": {
    "stock": 9321752,
-   "native": 9177934
+   "native": 8740546
   },
   "|X=0": {
    "stock": 2706557,
-   "native": 2421198
+   "native": 2419202
   },
   "|X=[0]": {
    "stock": 2706557,
-   "native": 2410101
+   "native": 2407911
   },
   "|X=1": {
    "stock": 2734895,
-   "native": 2552391
+   "native": 2550275
   },
   "|X=[1]": {
    "stock": 2734895,
-   "native": 2540912
+   "native": 2538771
   },
   "|X=255": {
    "stock": 5011120,
-   "native": 2589282
+   "native": 2587231
   },
   "|X=[FF]": {
    "stock": 5011120,
-   "native": 2470011
+   "native": 2467897
   },
   "|X=49152": {
    "stock": 7423185,
-   "native": 2815302
+   "native": 2813428
   },
   "|X=[C000]": {
    "stock": 7423185,
-   "native": 2757753
+   "native": 2755526
   },
   "|X=65535": {
    "stock": 7704612,
-   "native": 4050992
+   "native": 4048922
   },
   "|X=[FFFF]": {
    "stock": 7704612,
-   "native": 2745509
+   "native": 2743535
   },
   "|multiline FOR": {
    "stock": 1069278,
@@ -160,7 +160,7 @@
   },
   "|IF/GOTO": {
    "stock": 9079537,
-   "native": 6184618
+   "native": 6178306
   },
   "|READ/RESTORE": {
    "stock": 4328511,
@@ -168,19 +168,19 @@
   },
   "DIM A(5000)|X=Y": {
    "stock": 3790616,
-   "native": 3664725
+   "native": 3662477
   },
   "|prime sieve": {
    "stock": 15979144,
-   "native": 14639432
+   "native": 14626709
   },
   "|string collection": {
    "stock": 25822098,
-   "native": 24169280
+   "native": 24148279
   },
   "|Mandelbrot": {
    "stock": 34006781,
-   "native": 32044191
+   "native": 32030379
   }
  }
 }

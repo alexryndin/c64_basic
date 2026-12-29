@@ -6,6 +6,7 @@ from vice import environment, firmware, symbol, workspace
 
 
 PAL_HZ = 985248
+LITERALS = {f"X={value}": f"X=[{value:X}]" for value in (0, 1, 255, 49152, 65535)}
 LOOPS = [
     ("", ""), ("", "S=S+I"), ("", "S=S+1"), ("A=3:B=2", "X=A+B"),
     ("A=3:B=2", "X=A-B"), ("A=3:B=2", "X=A*B"), ("A=1.23:B=4.56", "X=A*B"),
@@ -24,6 +25,8 @@ def programs():
     for setup, statement in LOOPS:
         parts = (setup, "FOR I=1 TO 1000", statement, "NEXT")
         yield setup, statement or "FOR/NEXT", "10 " + ":".join(filter(None, parts))
+    for statement in LITERALS:
+        yield "", statement, f"10 FOR I=1 TO 1000:{statement}:NEXT:PRINT X"
     yield "", "multiline FOR", "10 FOR I=1 TO 1000\n20 NEXT"
     yield "", "GOSUB/RETURN", "10 FOR I=1 TO 1000:GOSUB 100:NEXT\n20 END\n100 RETURN"
     yield "", "IF/GOTO", "10 I=I+1:IF I<1000 THEN GOTO 10"
@@ -73,15 +76,17 @@ def measure(rom, source):
     cycles = re.findall(r"Stopwatch:\s+(\d+)", output)
     assert result.returncode == 0 and len(cycles) == 1 and dump.exists(), (source, output[-1500:])
     ram = dump.read_bytes()
+    variables = int.from_bytes(ram[0x2d:0x2f], "little")
     end = int.from_bytes(ram[0x31:0x33], "little")
     heap = int.from_bytes(ram[0x33:0x35], "little")
-    assert 0x801 < end <= heap <= 0xa000, (source, end, heap)
-    return int(cycles[0]), (ram[0x400:0x7e8], ram[0x801:end], ram[heap:])
+    assert 0x801 < variables <= end <= heap <= 0xa000, (source, variables, end, heap)
+    return int(cycles[0]), (ram[0x400:0x7e8], ram[0x801:variables], ram[variables:end], ram[heap:])
 
 
 def main():
     print(f'{"Setup":17} {"Workload":17} {"Stock":>10} {"Native":>10} {"Stock s":>8} {"Native s":>8} {"Speed":>7}')
     timings = []
+    literals = []
     for setup, body, source in programs():
         stock, expected = measure("", source)
         native, actual = measure("native", source)
@@ -89,9 +94,22 @@ def main():
         timings.append((native/stock-1, body))
         print(f"{setup:17} {body:17} {stock:10} {native:10} "
               f"{stock/PAL_HZ:8.3f} {native/PAL_HZ:8.3f} {stock/native:6.3f}x")
+        if body in LITERALS:
+            # V2 can only execute the decimal spelling. The program and its
+            # echo differ, so compare variables and the output following RUN.
+            other = LITERALS[body]
+            cycles, result = measure("native", source.replace(body, other))
+            for screen in (expected[0], result[0]):
+                _, run, output = screen.rpartition(b"\x12\x15\x0e")
+                assert run and output.strip(b" ") == body[2:].encode(), (body, screen)
+            assert expected[2:] == result[2:], (body, other)
+            literals.append((body, other, stock, native, cycles))
     worst, name = max(timings)
     faster = sum(delta < 0 for delta, _ in timings)
     print(f"{len(timings)} matching results, {faster} faster. Lowest speed: {name} {1/(1+worst):.3f}x")
+    print("Literal loops relative to stock decimal BASIC V2:")
+    for body, other, stock, native, cycles in literals:
+        print(f"{body:8} {stock/native:.3f}x  {other:8} {stock/cycles:.3f}x")
 
 
 if __name__ == "__main__":

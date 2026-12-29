@@ -1,16 +1,22 @@
-; Share the 16-bit accumulator with the assembler. Keep the original
-; line-number guard (including its 63999 limit and error path).
+; LINGET uses LINNUM. FIN uses the same loop with the cleared FACMOH
+; and FACMO, leaving a pending POKE address in LINNUM intact. With a
+; prefix below 6400, another digit always fits. At the limit LINGET
+; rejects the line number and FIN continues at the unconsumed digit.
 ;@ linget let
 linget ldx #0
     stx linnum
     stx linnum+1
 morlin bcs ongrts
-    sbc #$2f
-    ldy linnum+1
+decdigit sbc #$2f
+    ldy linnum+1,x
     cpy #25
-    bcs snerr3
+    bcs @limit
     jsr decsafe
-    jmp morlin
+    bcc decdigit
+    rts
+@limit txa
+    beq snerr3
+    rts
 ; Line numbers enter at DECSAFE with X = 0 (LINNUM). The number parser
 ; of the assembler enters ACCUM16 for decimal operands, which selects
 ; FACMOH: FACMO (VALUE): LINNUM may still hold a pending POKE address.
@@ -45,6 +51,19 @@ decsafe pha
 :   jmp chrget
 numoverflow jmp fcerr
 
+; CHRGOT reclassifies the current character after normalization so
+; FIN can handle further digits, a decimal point or an exponent.
+readint ldx #facmoh-linnum
+    jsr decdigit
+    jsr float16
+    jmp chrgot
+; DECDIGIT exits with carry set in both cases. PARSE_HEX returns with
+; carry set by the comparison with the closing bracket.
+float16 lda facmo
+    sta facho
+    ldx #$90
+    jmp floatc
+
 ; Raw FIN ($50) treats a malformed field as non-numeric. Leave the
 ; offending '[' for the normal READ/INPUT terminator test and return
 ; zero to VAL. Only the opening '[' can precede the accepted digits.
@@ -73,14 +92,14 @@ number_syntax ldx #errsn
 finzlp sty deccnt,x
     dex
     bpl finzlp
-    bcc findig
+    bcc finint
     cmp #'+'
     beq finsign
     cmp #'-'
     bne finprefix
     stx sgnflg
 finsign jsr chrget
-    bcc findig
+    bcc finint
 finprefix cmp #'['
     beq basic_hex
 fin1 cmp #'.'
@@ -111,6 +130,22 @@ finec2 lda tenexp
     clc
     adc #1
 
+;@ fine1 findig
+fine1 sec
+    sbc deccnt
+    sta tenexp
+scale10 beq finqng
+    bpl finmul
+findiv jsr div10
+    inc tenexp
+    bne findiv
+    beq finqng
+finmul jsr mul10
+    dec tenexp
+    bpl scale10
+finint jsr readint
+    bcs fin1
+    ; A digit beyond the integer prefix falls through to FINDIG.
 ;@ findg1 finlog
 findg1 jsr mul10
     pla
@@ -123,13 +158,12 @@ finc jsr chrget
 ;@ finedg finedg
 basic_hex ldy #$50
 hex_value jsr parse_hex
+    jsr float16
     jsr chrget                  ; consume the verified ']'
-    lda facmo
-    sta facho
-    ldx #$90                    ; unsigned magnitude: $FFFF is 65535
-    sec
-    jsr floatc
-    jmp finqng                  ; same sign and zero rules as decimal FIN
+finqng lda sgnflg
+    bmi negxqs
+    rts
+negxqs jmp negop
 
 ; TENEXP is at most 9 here. Neither shift nor the sum of ten times
 ; TENEXP and an ASCII digit can carry, so SBC also subtracts one.
@@ -277,10 +311,9 @@ notevl lda varnam
 ;@ andop dorel
 andop ldy #0
     sty count
-    jsr ayint
-    lda facmo
+    jsr flpint
     pha
-    lda faclo
+    tya
     pha
     jsr movfa
     jsr ayint
@@ -299,10 +332,10 @@ doand and faclo
     jmp givayf
 
 ; Compare each character only after checking both descriptor lengths.
-;@ strcmp docmp
-strcmp lda #0
-    sta valtyp
-    dec opmask
+; FCOMP already returns Z on equality and C on a negative result.
+; Comparing the left string with the right gives the same flags.
+;@ strcmp goflot
+strcmp dec opmask
     jsr frefac
     sta dsctmp
     stx dsctmp+1
@@ -312,6 +345,7 @@ strcmp lda #0
     jsr fretmp
     sta argexp
     ldy #0
+    sty valtyp
 nxtcmp cpy argexp
     beq lengths
     cpy dsctmp
@@ -322,12 +356,13 @@ nxtcmp cpy argexp
     iny
     bne nxtcmp
 lengths cpy dsctmp
-    bne unequal
-    ldx #0
-    beq qcomp
+relation beq same
 unequal bcc less
-greater ldx #$ff
-    bcs docmp
-less ldx #1
-qcomp bmi docmp
-    clc
+greater lda #1
+    .byte $2c
+less lda #4
+    .byte $2c
+same lda #2
+    and domask
+    beq goflot
+    lda #$ff

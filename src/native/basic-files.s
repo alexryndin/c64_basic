@@ -35,6 +35,17 @@ plsv lda #0
     tay
     ldx andmsk
     jmp $ffba
+optional jsr chrgot
+    beq skiparg
+    jmp combyt
+paoc20 jsr chrgot
+    bne paocx
+skiparg pla
+    pla
+paocx rts
+defaultdev ldx #1
+    ldy #0
+    jmp $ffba
 paoc lda #0
     jsr $ffbd
     ; GETBYT and FRMEVL both fetch the expression themselves. They
@@ -58,15 +69,4 @@ setspec jsr $ffba
     jsr $ffba
     jsr paoc20
     jsr chkcom
-    jmp paoc15
-optional jsr chrgot
-    beq skiparg
-    jmp combyt
-paoc20 jsr chrgot
-    bne paocx
-skiparg pla
-    pla
-paocx rts
-defaultdev ldx #1
-    ldy #0
-    jmp $ffba
+    ; Fall through to PAOC15 to parse the file name.

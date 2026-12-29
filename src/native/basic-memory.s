@@ -211,8 +211,7 @@ copy ldy #0
     jsr strini
     jsr freedesc
     jsr movdo
-    lda #<dsctmp
-    ldy #>dsctmp
+    lda #<dsctmp                ; MOVDO returns Y=0, including empty strings
 ;@ copyc printn
 copyc sta dscpnt
     sty dscpnt+1

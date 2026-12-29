@@ -72,6 +72,14 @@ cases = [
     '10 PRINT "X"\n20 PRINT "Y"\n30 PRINT "Z"\nLIST 10-20\nLIST -20\nLIST 20-\n',
     '10 A%=-32768:B%=32767:PRINT A%;B%;NOT B%;A% OR 3;B% AND 255\nRUN\n',
     '10 PRINT 32768;65535;65536;99999999.9;999999999;1E9;1E-3;1E-2\nRUN\n',
+    '10 DATA 6399,6400,63999,64000,65535,65536,-65537,0000049152\n'
+    '20 FOR I=1 TO 8:READ X:PRINT X;:NEXT\nRUN\n',
+    '10 INPUT X,Y,Z:PRINT X;Y;Z;VAL("-0064000.75E-2")\nRUN\n-63999,+64000,65536\n',
+    '10 POKE 49152,255:POKE 49153,PEEK(49152)-254:PRINT PEEK(49152);PEEK(49153)\nRUN\n',
+    '10 PRINT 6 3 9 9 9;6 4 0 0 0;64000.5;65536E-2;9999999999;1.25E12\nRUN\n',
+    '10 PRINT 0>0;0<0;0=0;-1<0;0>-1;2>1;1<>2;1<=2;-5>=-6\n'
+    '20 PRINT ""="";""<"Z";"A"<"AA";"ZZ">"Z";"A"="AB";"A">="B"\nRUN\n',
+    '10 PRINT 1.70141183E38;1.70141184E38\nRUN\n',
     'PRINT 999999999.25;999999999.5;999999999.75;-999999999.5\n',
     # VAL restores the byte after the string and stores an ordinary zero
     # even if some hex digits had already been accumulated.
@@ -89,8 +97,10 @@ cases = [
     # machine-code entry, before the return to BASIC changes them.
     '10 DATA 141,0,193,142,1,193,140,2,193,96\n'
     '20 FOR I=0 TO 9:READ A:POKE49152+I,A:NEXT\n'
-    '30 POKE785,0:POKE786,192:X=USR(1)\n'
-    '40 PRINT X;PEEK(49408);PEEK(49409);PEEK(49410)\nRUN\n',
+    '30 POKE785,0:POKE786,192\n'
+    + ''.join(f'{i*10} X=USR({n}):PRINT X;PEEK(49408);PEEK(49409);PEEK(49410)\n'
+              for i, n in enumerate(('0', '1', '255', '256', '63999', '64000', '65535',
+                                     '65536', '-100', '12.25', '1E-2'), 4)) + 'RUN\n',
     # PHP/PLA saves the incoming SYS status; return changed registers and carry.
     '10 DATA 8,104,141,3,193,169,85,162,100,160,50,56,96\n'
     '20 FOR I=0 TO 12:READ A:POKE49152+I,A:NEXT\n30 POKE783,35:SYS49152\n'

@@ -141,6 +141,34 @@ def arithmetic():
     print(f"{2 * len(pairs)} AND/OR comparisons OK")
 
 
+def relations():
+    """DOREL shares the numeric and string result flags for all six operators."""
+    stock, native = Machine(""), Machine("native")
+    values = [integer_fac(i) for i in (-65535, -32768, -256, -1, 0, 1, 255, 256, 63999, 64000, 65535)]
+    masks = range(1, 7)
+    for left, right, mask, guard in product(values, values, masks, (0, 128, 255)):
+        for machine in (stock, native):
+            machine.memory[0x12] = mask             # DOMASK
+        assert stock.calculate("dorel", left, right, guard) == native.calculate(
+            "dorel", left, right, guard), (left, right, mask, guard)
+
+    def strings(machine, left, right, mask):
+        m = machine.memory
+        m[0x0d], m[0x12], m[0x4d] = 255, mask, 1  # VALTYP, DOMASK, OPMASK
+        for arg, text, ptr in ((0x6c, left, 0x33fe), (0x64, right, 0x35fe)):
+            m[arg:arg+2] = ptr.to_bytes(2, "little")
+            m[ptr:ptr+3] = bytes([len(text)]) + (ptr+3).to_bytes(2, "little")
+            m[ptr+3:ptr+3+len(text)] = text
+        machine.cpu.p = 0x31                        # left operand is a string
+        assert machine.call("dorel") is None
+        return m[0x61:0x67], m[0x0d]
+
+    texts = (b"", b"A", b"AA", b"AB", b"B", b"\0", b"\xff", b"A"*255, b"A"*254+b"\xff", b"\0"*255)
+    for case in product(texts, texts, masks):
+        assert strings(stock, *case) == strings(native, *case), case
+    print(f"{len(values)**2 * len(masks) * 3} numeric and {len(texts)**2 * len(masks)} string relations OK")
+
+
 def external_fac():
     # Enter the BEQ itself, not just MOV1F. With Z clear MOVVF replaces
     # X/Y with FORPNT. STOREFAC, unlike MOVMF, skips rounding.
@@ -316,6 +344,7 @@ def fin():
         m[0x73:0x90] = m[0xe3a2:0xe3bf]      # CHRGET and CHRGOT from the KERNAL
         m[0x200:0x280] = bytes(128)
         m[0x200:0x201 + len(text)] = text + b"\0"
+        m[0x70] = 0                           # FAC guard byte
         if tokenized:
             m[0x7a:0x7c] = b"\xff\x01"
             error = machine.call("neval")
@@ -324,11 +353,18 @@ def fin():
             machine.call("chrgot")
             error = machine.call("fin")
         return (error, bytes(m[0x61:0x67]), int.from_bytes(m[0x7a:0x7c], "little") - 0x200,
-                bytes(m[0x5d:0x68]))
+                bytes(m[0x5d:0x68]) + bytes([m[0x70]]))
 
     stock, native = Machine(""), Machine("native")
     cases = [b"53247", b"1.5", b"1E3", b"-7", b".5", b"1E-3", b"+2", b"1.2E+4", b"1..2", b"1E",
              b"1E+", b"-.5E+5", b"1E-25", b"1E+25", b"5E+-2", b"3.E-1", b"1.5.5", b"..", b"1 E 2"]
+    cases += [sign + digits + tail
+              for sign, digits, tail in product(
+                  (b"", b"+", b"- "),
+                  (b"0", b"1", b"255", b"256", b"6399", b"6400", b"63999", b"64000", b"65535", b"65536",
+                   b"6 4 0 0 1", b"00000000049152", b"4294967295", b"4294967296", b"99999999999"),
+                  (b",", b":", b" .125", b"E-3", b"E+2", b"E\xab3", b"0.99999E-10", b"1E39"))]
+    cases += [b"1.70141183E38", b"1.70141184E38", b"9" * 50, b"0" * 75 + b"1", b"4294967295.5"]
     rng = Random(6510)
     for _ in range(600):
         digits = "".join(rng.choice("0123456789") for _ in range(rng.randint(1, 9)))
@@ -372,14 +408,15 @@ def fin():
     print(f"{count} FIN/NEVAL conversions (decimal, exponent, tokenized and hex) OK")
 
 
-def hex_range():
-    """NEVAL reads tokenized expressions; FIN reads signed text."""
+def integer_range():
+    """Cover both sides of the decimal cutoff as well as every hex value."""
     machine = Machine("native")
     m = machine.memory
     m[0x73:0x90] = m[0xe3a2:0xe3bf]
     for value in range(65536):
         digits = f"[{value:04X}]".encode()
-        for entry, literal in (("neval", digits.replace(b"DEF", b"\x96")), ("fin", b"-" + digits)):
+        for entry, literal in (("neval", digits.replace(b"DEF", b"\x96")), ("fin", b"-" + digits),
+                               ("neval", str(value).encode())):
             m[0x200:0x201 + len(literal)] = literal + b","
             m[0x14:0x16] = b"\xad\xde"        # pending POKE address
             m[0x61:0x68] = b"\xff" * 7
@@ -393,17 +430,44 @@ def hex_range():
             expected = integer_fac(-value if entry == "fin" else value)
             assert m[0x61:0x67] == expected and m[0x70] == 0, (entry, literal, m[0x61:0x67])
             assert m[0x7a:0x7c] == bytes([len(literal), 2]) and m[0x14:0x16] == b"\xad\xde", literal
-    print("131072 hex conversions: $0000..$FFFF in expressions and signed text OK")
+    print("65536 decimal and 131072 hex conversions, including cursor and pending POKE address OK")
 
 
-def hex_val():
+def decimal_speed():
+    """Measure FRMEVL from entry to RTS with no tokenizer or VICE startup."""
+    machines = Machine(""), Machine("native")
+    for machine in machines:
+        m = machine.memory
+        m[0x73:0x90] = m[0xe3a2:0xe3bf]
+        m[0x30a:0x30c] = machine.symbols["neval"].to_bytes(2, "little")
+    for value in (0, 1, 255, 49152, 63999, 64000, 65535, 65536):
+        literal = str(value).encode()
+        times = []
+        for machine in machines:
+            m = machine.memory
+            m[0x800:0x801 + len(literal)] = literal + b"\0"
+            m[0x7a:0x7c] = b"\0\x08"
+            machine.call("chrgot")
+            start = machine.cpu.processorCycles
+            assert machine.call("frmevl") is None
+            times.append(machine.cpu.processorCycles - start)
+            assert m[0x61:0x67] == integer_fac(value) and m[0x70] == 0
+            assert m[0x7a:0x7c] == bytes([len(literal), 8])
+        stock, native = times
+        assert native < stock, (value, times)
+        print(f"FRMEVL {value:5} {stock:6} {native:6} {stock/native:.3f}x")
+
+
+def literal_val():
     # $B7B5: VAL with the length in A and the string address in INDEX1.
     # The byte just past the string is temporarily overwritten, including
     # when it falls on the next page. Use a valid hex digit as that byte.
     machine = Machine("native")
     m = machine.memory
     m[0x73:0x90] = m[0xe3a2:0xe3bf]
-    fields = [(b"[]", 0), (b"-[G]", 0), (b"[10000]", 0), (b"+[FFF00]", 0),
+    fields = [(b"-0063999", -63999), (b"+64000", 64000), (b"6 5 5 3 6", 65536),
+              (b"0" * 250 + b"49152", 49152), (b"6400.1E1", 64001), (b"655350E-1", 65535),
+              (b"[]", 0), (b"-[G]", 0), (b"[10000]", 0), (b"+[FFF00]", 0),
               (b"[\x96]", 0), (b"[C\x96]", 0), (b"-[FF]\x96", -255), (b"+[DEF]", 3567),
               (b"[" + b"0" * 249 + b"FFFF]", 65535), (b"-[" + b"0" * 247 + b"10000]", 0),
               (b"-[" + b"0" * 248 + b"8000]", -32768), (b"[" + b"0" * 254, 0),
@@ -429,10 +493,12 @@ def hex_val():
 if __name__ == "__main__":
     external_fac()
     arithmetic()
+    relations()
     tokenizer()
     editor()
     memory_moves()
     external_moves()
     fin()
-    hex_val()
-    hex_range()
+    literal_val()
+    decimal_speed()
+    integer_range()

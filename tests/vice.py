@@ -301,14 +301,12 @@ RUN 260
 
 
 def check_hex(extension="native"):
-    # A leading $ selects a 16-bit magnitude. Only a nonzero digit
-    # shifted out of that range overflows; leading zeroes are allowed.
-    program = """10 POKE $D020,$02
-20 POKE $C000,$AB:PRINT PEEK($C000)
-30 A=$FF+1:PRINT A;$FFFF;$1000*2;$7FFF+1;$CDEF;$DEF;$FDEF
-40 IF A=$100 THEN PRINT "OK"
-50 DATA $01,$02,$03,42,$FF,$CDEF:READ B,C,D,E,F,G:PRINT B;C;D;E;F;G
-60 PRINT VAL("$CDEF");-$FF;-$FFFF;$FFFF+1
+    program = """10 POKE [D020],[02]
+20 POKE [C000],[AB]:PRINT PEEK([C000])
+30 A=[FF]+1:PRINT A;[FFFF];[1000]*2;[7FFF]+1;[CDEF];[DEF];[FDEF]
+40 IF A=[100] THEN PRINT "OK"
+50 DATA [01],[02],[03],42,[FF],[CDEF]:READ B,C,D,E,F,G:PRINT B;C;D;E;F;G
+60 PRINT VAL("[CDEF]");-[FF];-[FFFF];[FFFF]+1
 """
     ram, screen = run(program + "RUN\nRUN\n", extension=extension)
     text = " ".join(screen.split())
@@ -319,46 +317,62 @@ def check_hex(extension="native"):
     assert "65536 READY. RUN 171" in text, text
     _, screen = run(program + "LIST\n", extension=extension)
     text = " ".join(screen.split())
-    assert "20 POKE $C000,$AB:PRINT PEEK($C000) 30 A=$FF+1" in text, text
-    assert "50 DATA $01,$02,$03,42,$FF,$CDEF" in text, text
-    _, screen = run('PRINT $FFFF;1E-25;2^3;$00000;$DEF0;$8000\n'
-                    'PRINT -$FF^2;(-$FF)^2;+$F+1;2*$AB;-$0\n', extension=extension)
+    assert "20 POKE [C000],[AB]:PRINT PEEK([C000]) 30 A=[FF]+1" in text, text
+    assert "50 DATA [01],[02],[03],42,[FF],[CDEF]" in text, text
+    _, screen = run('PRINT [FFFF];1E-25;2^3;[00000];[DEF0];[8000]\n'
+                    'PRINT -[FF]^2;(-[FF])^2;+[F]+1;2*[AB];-[0]\n', extension=extension)
     text = " ".join(screen.split())
     assert "65535 1E-25 8 0 57072 32768 READY." in text, text
     assert "-65025 65025 16 342 0 READY." in text, text
     # A nested PEEK and its argument must not overwrite POKE's address.
     ram, screen = run('10 !ORG $C000\n20 !INC $C0FF\n30 !RTS\n40 !END\n'
-                      '50 POKE $C100,$A0:POKE $C0FF,PEEK($C100)+$A:SYS $C000\n'
-                      '60 PRINT PEEK($C0FF)\nRUN\n', extension=extension)
+                      '50 POKE [C100],[A0]:POKE [C0FF],PEEK([C100])+[A]:SYS [C000]\n'
+                      '60 PRINT PEEK([C0FF])\nRUN\n', extension=extension)
     assert ram[0xc0ff:0xc101] == b"\xab\xa0" and "RUN 171 READY." in " ".join(screen.split()), screen
-    _, screen = run('10 DATA -$FF,+$10,$FFFF,$CDEF,-$8000,$10\n'
+    # Closing brackets separate F from OR, AB from STEP, DA from TAB.
+    _, screen = run('10 FOR I=1 TO [AB]STEP2:N=N+1:NEXT\n'
+                    '20 PRINT N;[FF]OR1;[FF]AND1;[DA]TAB(22)"OK"\nRUN\n', extension=extension)
+    assert "RUN 86 255 1 218 OK READY." in " ".join(screen.split()), screen
+    # No partial POKE or SYS before an error (#13). Both possible
+    # destinations of the former $7F0FOR1 have observable, safe stubs.
+    stubs = ('10 POKE 49152,0:POKE 49153,0\n'
+             '20 FOR I=0 TO 3:READ A,B:POKE2032+I,A:POKE32527+I,B:NEXT\n'
+             '30 DATA 238,238,0,1,192,192,96,96\n')
+    for statement in ('SYS [7F0F]OR1', 'SYS [7F0FOR1', 'SYS $7F0FOR1',
+                      'POKE [C000],[FFOR1', 'POKE [C000],$FFOR1'):
+        ram, screen = run(stubs + '40 ' + statement + '\nRUN\n', extension=extension)
+        if statement == 'SYS [7F0F]OR1':
+            assert ram[0xc000:0xc002] == b'\0\1' and "ERROR" not in screen, screen
+        else:
+            assert ram[0xc000:0xc002] == b'\0\0' and "?SYNTAX ERROR IN 40" in " ".join(screen.split()), screen
+    _, screen = run('10 DATA -[FF],+[10],[FFFF],[CDEF],-[8000],[10]\n'
                     '20 READ A,B,C,D,E%,F$:PRINT A;B;C;D;E%;F$\n'
-                    '30 INPUT X,Y,Z:PRINT X;Y;Z\nRUN\n-$FFFF,+$10,$8000\n', extension=extension)
+                    '30 INPUT X,Y,Z:PRINT X;Y;Z\nRUN\n-[FFFF],+[10],[8000]\n', extension=extension)
     text = " ".join(screen.split())
-    assert "RUN -255 16 65535 52719 -32768 $10" in text and "-65535 16 32768 READY." in text, text
-    _, screen = run('10 DATA $01 $02,$03\n20 READ A,B\nRUN\n', extension=extension)
+    assert "RUN -255 16 65535 52719 -32768 [10]" in text and "-65535 16 32768 READY." in text, text
+    _, screen = run('10 DATA [01] [02],[03]\n20 READ A,B\nRUN\n', extension=extension)
     assert "?SYNTAX ERROR IN 10" in " ".join(screen.split()), screen
     # VAL temporarily writes a zero after its argument. Check all program
     # bytes, including the closing quotes, after errors and a second RUN.
-    values = ('10 PRINT VAL("$");VAL("$10000");VAL("-$1FFFF");VAL("$G")\n'
-              '20 PRINT VAL("-$FF");VAL("+$10");VAL("12$34");VAL("$FFG")\n')
+    values = ('10 PRINT VAL("[]");VAL("[10000]");VAL("-[1FFFF]");VAL("[FFG]")\n'
+              '20 PRINT VAL("-[FF]");VAL("+[10]");VAL("12[34]");VAL("[FF]G")\n')
     before, _ = run(values, extension=extension)
     after, screen = run(values + 'RUN\nRUN\nLIST\n', extension=extension)
     end = int.from_bytes(before[45:47], "little")
     assert after[0x801:end] == before[0x801:end], screen
     text = " ".join(screen.split())
     assert text.count("RUN 0 0 0 0 -255 16 12 255 READY.") == 2, text
-    assert 'LIST 10 PRINT VAL("$");VAL("$10000");' in text, text
-    # $96 expands to DEF only in tokenized expressions. In PETSCII it
-    # ends the numeric prefix, including after a valid four-digit value.
-    _, screen = run('10 X$=CHR$(150):PRINT VAL("$"+X$);VAL("$"+X$+"0");VAL("$C"+X$)\n'
-                    '20 PRINT VAL("-$FF"+X$);VAL("$FFFF"+X$);VAL("$CDEF");$CDEF\n'
-                    '30 INPUT A:PRINT A\nRUN\n$G\n-$DEF\n', extension=extension)
+    assert 'LIST 10 PRINT VAL("[]");VAL("[10000]");' in text, text
+    # $96 expands to DEF only in tokenized expressions.
+    _, screen = run('10 X$=CHR$(150):PRINT VAL("["+X$+"]");VAL("[C"+X$+"]");VAL("$FF")\n'
+                    '20 PRINT VAL("-[FF]"+X$);VAL("[FFFF]"+X$);VAL("[CDEF]");[CDEF]\n'
+                    '30 INPUT A:PRINT A\nRUN\n[G]\n-[DEF]\n', extension=extension)
     text = " ".join(screen.split())
-    assert "RUN 0 0 12 -255 65535 52719 52719" in text, text
-    assert "?REDO FROM START ? -$DEF -3567 READY." in text, text
-    for literal, error in [("$", "SYNTAX"), ("$G", "SYNTAX"), ("$10000", "ILLEGAL QUANTITY"),
-                           ("$100DEF", "ILLEGAL QUANTITY"), ("$1000DEF", "ILLEGAL QUANTITY")]:
+    assert "RUN 0 0 0 -255 65535 52719 52719" in text, text
+    assert "?REDO FROM START ? -[DEF] -3567 READY." in text, text
+    for literal, error in [("[]", "SYNTAX"), ("[G]", "SYNTAX"), ("[FF", "SYNTAX"),
+                           ("[10000]", "ILLEGAL QUANTITY"), ("[100DEF]", "ILLEGAL QUANTITY"),
+                           ("[1000DEF]", "ILLEGAL QUANTITY")]:
         _, screen = run(f'10 PRINT {literal}\nRUN\n', extension=extension)
         assert f"?{error} ERROR IN 10" in " ".join(screen.split()), screen
     # The tokenized program survives SAVE and LOAD with the hex spelling.

@@ -63,10 +63,10 @@ def serial_disk():
     _, screen = run('10 OPEN 3,8,3,"DATA,S,W":PRINT#3,"ALPHA";:CLOSE3\n'
                     '20 OPEN 4,8,4,"DATA,S,R":INPUT#4,A$:PRINT A$,ST:CLOSE4\nRUN\n', **args)
     assert "ALPHA 64" in " ".join(screen.split()) and "ERROR" not in screen, screen
-    _, screen = run('10 OPEN 3,8,3,"HEX,S,W":PRINT#3,"-$FF,+$10,$FFFF":CLOSE3\n'
+    _, screen = run('10 OPEN 3,8,3,"HEX,S,W":PRINT#3,"-[FF],+[10],[FFFF]":CLOSE3\n'
                     '20 OPEN 4,8,4,"HEX,S,R":INPUT#4,A,B,C:CLOSE4:PRINT A;B;C\nRUN\n', **args)
     assert "RUN -255 16 65535 READY." in " ".join(screen.split()), screen
-    for i, field in enumerate(('"$G"', '"$10000"', '"$C"+CHR$(150)')):
+    for i, field in enumerate(('"[G]"', '"[10000]"', '"[C"+CHR$(150)+"]"', '"[FF"')):
         _, screen = run(f'10 OPEN 3,8,3,"BAD{i},S,W":PRINT#3,{field}:CLOSE3\n'
                         f'20 OPEN 4,8,4,"BAD{i},S,R":INPUT#4,A:CLOSE4:PRINT A\nRUN\n', **args)
         assert "?FILE DATA ERROR IN 20" in " ".join(screen.split()), screen

@@ -461,15 +461,23 @@ prefixed:
     jsr chrget
 init_number:
     sty base
+.ifdef NATIVE
+    ; CHRGET preserves X. The first accepted digit sets it to a
+    ; nonzero radix (or FACMOH-LINNUM for the decimal accumulator).
+    ldx #0
+    stx value
+    stx value+1
+.else
     ldy #0
     sty value
     sty value+1
     sty len
+.endif
 @digit:
 .ifdef NATIVE
-    ; The BASIC tokenizer crunches DEF into one byte even inside $CDEF.
+    ; BASIC and petcat crunch DEF into one byte even inside [CDEF].
     ; Append DE as one byte; the usual conversion then appends F.
-    ; Reject a nonzero high byte before overwriting it ($100DEF).
+    ; Reject a nonzero high byte before overwriting it ([100DEF]).
     cmp #$96
     bne @normal
     ; Only an expression passes tokens. FIN on its own, the assembler,
@@ -498,8 +506,8 @@ init_number:
     bcs @empty
 .else
     bcs bad_name
-.endif
     inc len
+.endif
 .ifdef NATIVE
     ; Powers of two leave a gap for the new digit; a one shifted
     ; out of the high byte is an overflow before the OR.
@@ -514,18 +522,15 @@ init_number:
     rol value+1
     bcc :-
 @overflow:
-    ldx #errfc
-    .byte $2c
-@empty:
-    ldx #errsn
     jmp number_error
+@empty:
+    jmp number_syntax
 @add:
     tya
     ora value
     sta value
     jsr chrget
-    bne @digit
-    rts                         ; at least one digit has been accepted
+    jmp @digit                  ; even zero and ':' must pass the ']' check
 @decimal:
     jsr accum16
 .else
@@ -554,14 +559,22 @@ init_number:
 .endif
     bne @digit                  ; CHRGET: zero and ':' both end the number
 @end:
-    lda len
 .ifdef NATIVE
+    cpx #0
     beq @empty
-    rts
+    ; Only BASIC uses a tagged radix ($50 for text, $90 for tokens).
+    ; A non-digit still holds the result of the two operations above.
+    .assert facmoh-linnum < $50, error, "decimal radix tag collision"
+    cpx #$50
+    bcc :+
+    cmp #<((']' ^ '0') - ('A' ^ '0'))
+    bne @empty
+:   rts
     .segment "IDENTIFIER"
 bad_label:
     jmp snerr
 .else
+    lda len
     bne valid_name
 bad_name:
     jmp snerr

@@ -58,13 +58,13 @@ cases = [
     '10 INPUT "PROMPT";A$,N:PRINT A$,N\nRUN\nXYZ,42\n',
     # A bad field must take the caller's normal error path. INPUT repeats
     # the whole prompt; READ reports the DATA line, not the READ line.
-    '10 INPUT A,B:PRINT A;B\nRUN\n1,$G\n2,3\n',
-    '10 INPUT A:PRINT A\nRUN\n$\n-$\n+$G\n$10000\n42\n',
-    '10 DATA 1,$G\n20 READ A,B\nRUN\n',
-    '10 DATA $10000\n20 X=123:READ X\nRUN\nPRINT X\n',
-    '10 A%=123:INPUT A%:PRINT A%\nRUN\n$   \n\nPRINT A%\n',
-    # Inject a PETSCII $96 immediately after $ in the DATA field.
-    '10 DATA $F\n20 READ X:PRINT X\nPOKE2056,150\nRUN\n',
+    '10 INPUT A,B:PRINT A;B\nRUN\n1,[G]\n2,3\n',
+    '10 INPUT A:PRINT A\nRUN\n[]\n-[FF\n+[G]\n[10000]\n$FF\n42\n',
+    '10 DATA 1,[G]\n20 READ A,B\nRUN\n',
+    '10 DATA [10000]\n20 X=123:READ X\nRUN\nPRINT X\n',
+    '10 A%=123:INPUT A%:PRINT A%\nRUN\n[   \n\nPRINT A%\n',
+    # Inject a PETSCII $96 immediately after [ in the DATA field.
+    '10 DATA [F]\n20 READ X:PRINT X\nPOKE2056,150\nRUN\n',
     '10 PRINT 1E-36;INT(-1E-37);INT(-1E-38);INT(1E-35);1.23456789E38\nRUN\n',
     'PRINT 2^(-127.5)+3;EXP(-88.5)+4;2^(-127);2^(-128);EXP(-89)\n',
     'PRINT 3=-(-3);A(1)=0;2^3^2;(2^3)^2;2^(3^2);0^0\n',
@@ -75,7 +75,7 @@ cases = [
     'PRINT 999999999.25;999999999.5;999999999.75;-999999999.5\n',
     # VAL restores the byte after the string and stores an ordinary zero
     # even if some hex digits had already been accumulated.
-    '10 A=VAL("$1FFFF"):B=VAL("-$ABCDEF"):C=VAL("$G"):PRINT A;B;C\nRUN\nLIST\n',
+    '10 A=VAL("[1FFFF]"):B=VAL("-[ABCDEF]"):C=VAL("[G]"):PRINT A;B;C\nRUN\nLIST\n',
     '10 DIM A$(1,2,3),B%(3,2,1):B%(3,2,1)=2\n'
     '20 A$(1,B%(3,2,1),3)="A"+"BC":B$=A$(1,2,3):A$(1,2,3)="XX"\n'
     '30 PRINT MID$(B$,LEN(A$(1,2,3)),LEN(RIGHT$(B$,1)));B$;FRE(0)\nRUN\n',

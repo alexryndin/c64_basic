@@ -45,36 +45,30 @@ decsafe pha
 :   jmp chrget
 numoverflow jmp fcerr
 
-; Discard JSR PARSE_HEX, then check both bytes of FIN's return
-; address. NUMINS handles READ, INPUT, INPUT# and GET.
+; Raw FIN ($50) treats a malformed field as non-numeric. Leave the
+; offending '[' for the normal READ/INPUT terminator test and return
+; zero to VAL. Only the opening '[' can precede the accepted digits.
+; Read backwards without CHRGOT: it would skip spaces forwards.
 ;@ fdiv fdiv
-number_error pla
-    .assert <(numins+2) <> <(val_return-1), lderror, "ambiguous FIN caller"
+number_error ldx #errfc
+    .byte $2c
+number_syntax ldx #errsn
+    bit dptflg                  ; shared with inline::base
+    bvc @error
+    pla                         ; discard JSR PARSE_HEX
     pla
-    pla
-    cmp #<(numins+2)
-    beq @input
-    cmp #<(val_return-1)
-    bne @error
-    pla
-    eor #>(val_return-1)
-    bne @error
-    ; A = 0 and carry set, exactly as if CHRGOT had found the end
-    ; of the string. FIN clears the entire partial result before returning.
-    jmp val_call
-@input pla
-    eor #>(numins+2)
-    bne @error
-    ; V2 assigns zero even to an existing variable before rejecting
-    ; a non-numeric field. A=0, C=1, as for the VAL case above.
-    jsr fin
-    jsr store_input
-    jmp trmnok                  ; use V2's normal bad-field handler
+    ldy #0
+:   jsr backchar
+    lda (txtptr),y
+    cmp #'['
+    bne :-
+    tya                         ; A=0, C=1 as on the end of a string
+    jmp fin
 @error jmp error
 
 ; CHRGET marks digits with carry clear. Only the first character after
 ; an optional sign may start a hex literal. FINC re-enters at FIN1 after
-; a digit or dot, so VAL("12$34") still stops after the 12.
+; a digit or dot, so VAL("12[34]") still stops after the 12.
 ;@ finzlp fine1
 finzlp sty deccnt,x
     dex
@@ -87,7 +81,7 @@ finzlp sty deccnt,x
     stx sgnflg
 finsign jsr chrget
     bcc findig
-finprefix cmp #'$'
+finprefix cmp #'['
     beq basic_hex
 fin1 cmp #'.'
     bne :+
@@ -127,8 +121,9 @@ finc jsr chrget
     bcs fin1
 
 ;@ finedg finedg
-basic_hex ldy #16
+basic_hex ldy #$50
 hex_value jsr parse_hex
+    jsr chrget                  ; consume the verified ']'
     lda facmo
     sta facho
     ldx #$90                    ; unsigned magnitude: $FFFF is 65535

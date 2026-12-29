@@ -288,34 +288,33 @@ def fin():
     for text in cases:
         assert parse(stock, text) == parse(native, text), text
     count = len(cases)
-    for text in (b"12$FF", b"1.$FF", b"1E$FF", b"5$", b"1E\xab25", b"3E\xaa4"):
+    for text in (b"$FF", b"12[FF]", b"1.[FF]", b"1E[FF]", b"5$", b"1E\xab25", b"3E\xaa4"):
         assert parse(stock, text) == parse(native, text), text
         count += 1
 
     def fac(value):
         return parse(stock, str(value).encode())[1]
 
-    for text, value, length in [(b"$0", 0, 2), (b"$FF", 255, 3), (b"$FFFF", 65535, 5), (b"$7FFF", 32767, 5),
-                                (b"$8000", 32768, 5), (b"$CDEF", 52719, 5), (b"$DEF", 3567, 4),
-                                (b"$FDEF", 65007, 5), (b"$0000FFFF", 65535, 9), (b"$AB", 171, 3),
-                                (b"-$0", 0, 3), (b"+$FF", 255, 4), (b"-$FF", -255, 4),
-                                (b"-$FFFF", -65535, 6), (b"- $8000", -32768, 7), (b"$00000", 0, 6),
-                                (b"$\x96", 0xdef, 2), (b"$C\x96", 0xcdef, 3), (b"$\x960", 0xdef0, 3),
-                                (b"$00F\x96,", 0xfdef, 5), (b"-$1E2", -0x1e2, 5),
-                                # Lowercase letters are not digits: the literal ends there, as
-                                # FIN ends a decimal number at any other character.
-                                (b"$AbCd", 10, 2), (b"$FFGG", 255, 3)]:
-        error, registers, consumed, _ = parse(native, text, tokenized=b"\x96" in text)
-        assert error is None and registers == fac(value) and consumed == length, (text, registers, consumed)
+    for text, value in [(b"[0]", 0), (b"[FF]", 255), (b"[FFFF]", 65535), (b"[7FFF]", 32767),
+                        (b"[8000]", 32768), (b"[CDEF]", 52719), (b"[DEF]", 3567),
+                        (b"[FDEF]", 65007), (b"[0000FFFF]", 65535), (b"[A B]", 171),
+                        (b"-[0]", 0), (b"+[FF]", 255), (b"-[FF]", -255),
+                        (b"-[FFFF]", -65535), (b"- [8000]", -32768), (b"[00000]", 0),
+                        (b"[\x96]", 0xdef), (b"[C\x96]", 0xcdef), (b"[\x960]", 0xdef0),
+                        (b"[00F\x96]", 0xfdef), (b"-[1E2]", -0x1e2)]:
+        error, registers, consumed, _ = parse(native, text + b",", tokenized=b"\x96" in text)
+        assert error is None and registers == fac(value) and consumed == len(text), (text, registers, consumed)
         count += 1
-    # X at the error handler: $0B is ?SYNTAX ERROR, $0E is ?ILLEGAL QUANTITY.
-    for text, code in [(b"$10000", 0x0e), (b"$1000000", 0x0e), (b"$FFFF0", 0x0e),
-                       (b"$10\x96", 0x0e), (b"$100\x96", 0x0e), (b"$1000\x96", 0x0e),
-                       (b"-$10000", 0x0e), (b"$\x96\x96", 0x0e), (b"+$", 0x0b),
-                       (b"$", 0x0b), (b"$ ", 0x0b), (b"$$", 0x0b), (b"$G", 0x0b),
-                       (b"$.5", 0x0b), (b"$fffe", 0x0b)]:
-        actual, _, _, _ = parse(native, text, tokenized=b"\x96" in text)
+    # Bad fields are non-numeric to FIN. NEVAL raises the error before
+    # an expression can return a partial result to POKE or SYS.
+    for text, code in [(b"[10000]", 0x0e), (b"[1000000]", 0x0e), (b"[FFFF0]", 0x0e),
+                       (b"[10\x96]", 0x0e), (b"[100\x96]", 0x0e), (b"[1000\x96]", 0x0e),
+                       (b"[\x96\x96]", 0x0e), (b"[]", 0x0b), (b"[", 0x0b), (b"[ ]", 0x0b),
+                       (b"[[F]", 0x0b), (b"[G]", 0x0b), (b"[.5]", 0x0b), (b"[fffe]", 0x0b),
+                       (b"[FF:", 0x0b), (b"[FF", 0x0b), (b"[FFG]", 0x0b), (b"$FF", 0x0b)]:
+        actual, _, _, _ = parse(native, text, tokenized=True)
         assert actual == code, (text, actual)
+        assert parse(native, text) == parse(stock, text), text
         count += 1
     print(f"{count} FIN/NEVAL conversions (decimal, exponent, tokenized and hex) OK")
 
@@ -326,7 +325,7 @@ def hex_range():
     m = machine.memory
     m[0x73:0x90] = m[0xe3a2:0xe3bf]
     for value in range(65536):
-        digits = f"${value:04X}".encode()
+        digits = f"[{value:04X}]".encode()
         for entry, literal in (("neval", digits.replace(b"DEF", b"\x96")), ("fin", b"-" + digits)):
             m[0x200:0x201 + len(literal)] = literal + b","
             m[0x14:0x16] = b"\xad\xde"        # pending POKE address
@@ -351,14 +350,15 @@ def hex_val():
     machine = Machine("native")
     m = machine.memory
     m[0x73:0x90] = m[0xe3a2:0xe3bf]
-    fields = [(b"$", 0), (b"-$G", 0), (b"$10000", 0), (b"+$FFF00", 0),
-              (b"$\x96", 0), (b"$C\x96", 12), (b"-$FF\x96", -255), (b"+$DEF", 3567),
-              (b"$" + b"0" * 250 + b"FFFF", 65535), (b"-$" + b"0" * 248 + b"10000", 0),
-              (b"-$" + b"0" * 249 + b"8000", -32768)]
+    fields = [(b"[]", 0), (b"-[G]", 0), (b"[10000]", 0), (b"+[FFF00]", 0),
+              (b"[\x96]", 0), (b"[C\x96]", 0), (b"-[FF]\x96", -255), (b"+[DEF]", 3567),
+              (b"[" + b"0" * 249 + b"FFFF]", 65535), (b"-[" + b"0" * 247 + b"10000]", 0),
+              (b"-[" + b"0" * 248 + b"8000]", -32768), (b"[" + b"0" * 254, 0),
+              (b"[FFG]", 0), (b"[FF]G", 255), (b"$FF", 0)]
     cases = list(product(fields, (0x4000, 0x40fc, 0x40ff, 0x4101)))
     for sign, value in product((b"", b"+", b"-", b" - "),
                                (0, 1, 9, 10, 15, 16, 255, 256, 0xdef, 0x7fff, 0x8000, 0xffff)):
-        text = sign + f"${value:X}".encode()
+        text = sign + f"[{value:X}]".encode()
         cases.append(((text, -value if b"-" in sign else value), 0x40ff))
     for (field, expected), start in cases:
         text = field + b"F:"

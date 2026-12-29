@@ -7,19 +7,34 @@ kloop lda bufofs,x
     cmp #pi
     beq stuffh
     bne skiphi
-; Copy digits, ':' and ';' without searching the keyword table. The
-; preceding CMP #'?' leaves carry clear for everything below '?'.
-; Anything above '?' still falls outside the range with carry set.
-;@ kloop1 mustcr
-kloop1 jsr copychar
-    bcc stuffh
+;@ cmpspc mustcr
+cmpspc sta endchr
+    cmp #34
+    beq strng
+    bit dores
+    bvs stuffh
+    cmp #'?'
+    bne kloop1
+    lda #printk
+    bne stuffh
+kloop1 eor #'!'
     ; Quoted strings and DATA have already been handled. Outside
     ; them, copy the rest of an assembler line verbatim, as for REM.
-    eor #'!'
     beq asmtext
+    jsr copychar
+    bcc stuffh
+    cmp #'*'                    ; includes NUL, space, $, % and parentheses
+    bcc stuffh
 ;@ crunch crunch
-copychar sbc #'0'-1
+; With the XOR above, '0'..';' map to $10..$1B in swapped pairs.
+; No V2 keyword starts with X, Y or Z. X through ] and '_' map to
+; $78..$7E; keep $7F (the exponentiation operator) in the search.
+copychar cmp #$78
+    bcs :+
+    sbc #$10-1
     cmp #'<'-'0'
+    .byte $2c
+:   cmp #$7f
     lda endchr
     rts
 ;@ nodatt str1

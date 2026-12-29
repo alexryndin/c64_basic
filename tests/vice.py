@@ -384,6 +384,14 @@ def check_hex(extension="native"):
         after, screen = run('LOAD"HEX",8\nRUN\n', disk=disk, extension=extension)
         end = int.from_bytes(before[45:47], "little")
         assert before[0x801:end] == after[0x801:end] and "171 256 65535" in " ".join(screen.split()), screen
+        # A stock tokenizer also emits the DEF token inside [CDEF].
+        prg = disk.with_suffix(".prg")
+        subprocess.run(["petcat", "-w2", "-o", prg], check=True,
+                       input=b'10 print [cdef];[ff]or1;[ff]and1\n')
+        assert b"[C\x96]" in prg.read_bytes()
+        subprocess.run(["c1541", disk, "-write", prg, "pet"], check=True, stdout=subprocess.DEVNULL)
+        _, screen = run('LOAD"PET",8\nLIST\nRUN\n', disk=disk, extension=extension)
+        assert "PRINT [CDEF];[FF]OR1;[FF]AND1 READY. RUN 52719 255 1 READY." in " ".join(screen.split()), screen
     print(f"{extension}: signed hex in expressions, POKE/PEEK, SYS, DATA, INPUT, VAL and SAVE/LOAD OK")
 
 

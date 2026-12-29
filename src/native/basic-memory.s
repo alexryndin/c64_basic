@@ -232,13 +232,13 @@ trmok jsr swapinput
     jsr chkcom
     jmp inloop
 ;@ read read
-swapinput ldx #1
-:   lda txtptr,x
-    ldy inpptr,x
-    sta inpptr,x
-    sty txtptr,x
+swapinput ldx #2
+:   lda txtptr-1,x
+    ldy inpptr-1,x
+    sta inpptr-1,x
+    sty txtptr-1,x
     dex
-    bpl :-
+    bne :-
     jmp chrgot
 
 ; Save the array's flags while evaluating each subscript. Restore them

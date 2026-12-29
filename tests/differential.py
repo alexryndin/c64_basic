@@ -197,6 +197,23 @@ def tokenize(machine, line):
 
 def tokenizer():
     stock, native = Machine(""), Machine("native")
+    # Compare every possible initial byte except our assembler marker,
+    # then all V2 keywords, operators and shifted abbreviations.
+    for ch in range(256):
+        if ch != ord("!"):
+            line = bytes([ch]) + b"X"
+            assert tokenize(stock, line)[0] == tokenize(native, line)[0], line
+    pos = stock.symbols["reslst"]
+    for token in range(0x80, 0xcc):
+        start = pos
+        while stock.memory[pos] < 128:
+            pos += 1
+        word = bytes(stock.memory[start:pos]) + bytes([stock.memory[pos] & 127])
+        pos += 1
+        for size in range(2, len(word) + 2):
+            line = word if size > len(word) else word[:size-1] + bytes([word[size-1] | 128])
+            assert tokenize(stock, line)[0] == tokenize(native, line)[0], (token, line)
+    assert stock.memory[pos] == 0
     for line in (b'X=255:Y=255', b'PRINT "A:B";:PRINT 1;', b'DATA 1,"A:B",2:READ A,B$,C',
                  b'REM :?12;', b'?A$;MID$(A$,1);3', b'FORI=1TO10:NEXT', b'X=2:?XOR1;XAND1',
                  b'X=[FF]OR1:Y=[CDEF]AND1', b'P\xD2"A";:G\xCF20', b'IF X<>0 THEN 20'):
@@ -209,6 +226,12 @@ def tokenizer():
             line = b"X=255" + bytes([ch])
             tokens, cycles = tokenize(machine, line)
             assert tokens == b"X\xb2255" + bytes([ch]) and cycles - baseline < 150, line
+    for ch in b" #$%()XYZ[]":
+        assert tokenize(native, bytes([ch]))[1] < 300, ch
+    for line in (b"X=255;", b"X=255:Y=255", b"X=[FF]", b"POKE [D020],[02]", b"X=PEEK([C000])"):
+        before, after = (tokenize(m, line) for m in (stock, native))
+        assert before[0] == after[0] and after[1] < before[1], line
+        print(f"NCRNCH {line.decode():18} {before[1]:6} {after[1]:6} {before[1]/after[1]:.3f}x")
     for line in (b'!LDA #$FF;:PRINT', b'!TEXT "DATA;FOR"', b'!ORG $C000'):
         assert tokenize(native, line)[0] == line, line
     print("BASIC tokens, separators and verbatim assembler lines OK")

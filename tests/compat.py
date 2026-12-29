@@ -28,6 +28,11 @@ cases = [
     '10 FOR I=1 TO 5:PRINT I;:NEXT\n20 PRINT "END"\n15 PRINT "TEST"\n'
     '10 PRINT "REPLACE"\n15\nLIST\nRUN\n',
     '10 OPEN 1,3:PRINT#1,"SCREEN":CLOSE 1:PRINT "OK"\nRUN\n',
+    # CLOSE moves the last file into the vacated slot, including when
+    # both slots are the same. The remaining channels must still work.
+    '10 OPEN1,0:OPEN2,3:OPEN3,3:OPEN4,3:CLOSE2:PRINT#4,"STILL OPEN"\n'
+    '20 CLOSE4:CLOSE1:CLOSE3:PRINT PEEK(152)\nRUN\n',
+    'LOAD"",8\nSAVE"",8\nLOAD"DEV",3\nSAVE"TEST",0\n',
     'OPEN\nOPEN 1,\nOPEN 1,3,\nOPEN 1,3,2,\nCLOSE\n',
     'OPEN 1,3,:PRINT 42\nSAVE"ABC",\nVERIFY"B",8,\n',
     # CHKOUT can clobber A. PRINT must still see the first separator or
@@ -46,6 +51,10 @@ cases = [
     '20 IF A<>B THEN PRINT "DIFFERENT"\nRUN\n',
     'PRINT 4=4;4<>4;4>0;4<0;"ABC"<"ABD";"AB">="ABC";"">""\n',
     '10 FOR I=8 TO -2 STEP -2:FOR J=1 TO 3:PRINT I+J;:NEXT J,I\nRUN 10\n',
+    # FOR stacks a five-byte limit and a six-byte signed step.
+    '10 FOR I=-1.25 TO 1.25 STEP .25:PRINT I;:NEXT\n'
+    '20 FOR J=2.5 TO -2.5 STEP -1.25:PRINT J;:NEXT\nRUN\n',
+    '10 FOR I=1 TO 2 STEP 0:PRINT I;:IF X=1 THEN END\n20 X=1:NEXT\nRUN\n',
     '10 FOR I=5 TO 1 STEP -2:FOR J=1 TO 3:GOSUB 100:NEXT I:END\n'
     '100 FOR K=0 TO 1 STEP .5:PRINT I;J;K:NEXT:RETURN\nRUN\n',
     # LINPRT prints the unsigned integer in A:X. Exercise the entry

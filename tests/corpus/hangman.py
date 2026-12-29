@@ -68,8 +68,12 @@ def state(ram, name):
     regions = _state(ram, name)
     if name == NAME:
         regions["sprites"] = ram[0x3200:0x3380] + ram[0x07f8:0x07fe]      # shapes, pointers
+        # Line 250 enables all sprites before lines 280-330 position them.
+        # The VIC-II can latch a transient overlap at $D01E/$D01F. The
+        # game never reads those flags. Compare the sprite colours instead.
         regions["vic"] = (ram[0xd000:0xd011] + ram[0xd015:0xd019]        # x/y, enable, expand
-                          + ram[0xd01a:0xd020] + ram[646:647])           # mask..data, colour
+                          + ram[0xd01a:0xd01e] + ram[0xd025:0xd02d]      # controls, colours
+                          + ram[646:647])
     return regions
 
 

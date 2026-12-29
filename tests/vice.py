@@ -240,7 +240,7 @@ LIST
 
 
 def check_blocks(extension):
-    def assemble(lines, expected=None, *, org=0xc0fc, error=None):
+    def assemble(lines, expected=None, *, org=0xc0fc, error=None, opcode=42):
         body = "".join(f"{i} ! {line}\n" for i, line in enumerate(lines, 20))
         program = f"10 !ORG ${org:04X}\n{body}99 !END\n"
         ram, screen = run(program + f"POKE{org},42:POKE{org+1},42\nRUN\n", extension=extension)
@@ -248,10 +248,7 @@ def check_blocks(extension):
             assert f"?{error} ERROR IN 20" in " ".join(screen.split()), (body, screen)
             # An instruction's opcode may already be present when a
             # forward reference fails on pass two. Never truncate its operand.
-            if lines[0].startswith("LDX #"):
-                assert ram[org:org+2] == b"\xa2*", (body, ram[org:org+2])
-            else:
-                assert ram[org] == 42, (body, "unexpected write")
+            assert ram[org:org+2] == bytes([opcode, 42]), (body, ram[org:org+2])
         else:
             actual = ram[org:org+len(expected)]
             assert actual == expected and "ERROR" not in screen, (body, actual.hex(), screen)
@@ -266,6 +263,10 @@ def check_blocks(extension):
              bytes.fromhex("a2 06 bd 01 c1 06 00 41 2c 3b 3a ff 06"))
     assemble(["BNE SKIP", 'TEXT ""," A ",%1100', "SKIP:", "TEXT SKIP-SKIP", "BEQ SKIP"],
              bytes.fromhex("d0 04 20 41 20 0c 00 f0 fd"))
+    assemble(["BNE SKIP-1", 'TEXT "#",$00,$FF', "SKIP:", "LDA SKIP-256,Y"],
+             bytes.fromhex("d0 02 23 00 ff b9 01 c0"))
+    assemble(["TEXT $C100-START,END-START", "START:", "LDA #$FF", "END:"],
+             bytes.fromhex("02 02 a9 ff"))
     # A small difference still takes two address bytes. Plain literals
     # retain zero-page selection. Count the instructions themselves, too.
     assemble(["LDA E-S", "S:", "LDA $FF", "LDA $100", "E:", "LDA E-S", "TEXT E-S"],
@@ -276,8 +277,9 @@ def check_blocks(extension):
         data = ['TEXT "' + "A" * min(50, n-i) + '"' for i in range(0, n, 50)]
         block = ["S:", *data, "E:"]
         if n == 256:
-            for prefix in ("TEXT", "LDX #"):
-                assemble([prefix + " E-S", *block], error="ILLEGAL QUANTITY")
+            assemble(["TEXT E-S", *block], error="ILLEGAL QUANTITY")
+            assemble(["LDX #E-S", *block], error="ILLEGAL QUANTITY", opcode=0xa2)
+            assemble(["LDA E-S", *block], b"\xad\x00\x01" + b"A"*n)
         else:
             assemble(["TEXT E-S", *block, "LDX #E-S"], bytes([n]) + b"A"*n + bytes([0xa2, n]))
     for base in (0, 128):
@@ -289,6 +291,8 @@ def check_blocks(extension):
     for field in ("0,", "0,,1", ",1", '"A",', '"A"0', '1,"OPEN', "E-MISSING",
                   "MISSING-E", "0-", "-1", "2-1-1", "1+2"):
         assemble(["TEXT " + field, "E:"], error="SYNTAX")
+    for line in ("JMP ($2000-1)", "STX $0100-1,Y", "LDA #E-MISSING"):
+        assemble([line, "E:"], error="SYNTAX")
     for line in ("TEXT 256", "TEXT 0-$FFFF", "TEXT 65535-1", "TEXT S-E", "TEXT S",
                  "LDA #256", "LDA #0-1", "LDA S-E", "LDA $10-$11,X"):
         assemble([line, "S:", "TEXT 5", "E:"], error="ILLEGAL QUANTITY")

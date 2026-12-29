@@ -41,7 +41,28 @@ def tape_round_trip():
     after, screen = run('LOAD\nRUN\n', extension="native", tape=tape)
     assert before[0x801:end] == after[0x801:end] and "TAPE 42" in screen, screen
     assert "SEARCHING FOUND DEMO LOADING" in " ".join(screen.split()), screen
-    print("Datasette: stock and native ROMs read each other's TAP recordings")
+
+    def load_at(secondary, address, data):
+        # SETNAM, SETLFS and LOAD: request $40F9 so the end address
+        # returned in X/Y must carry into the next page on relocation.
+        commands = ('POKE780,0:SYS65469\n'
+                    f'POKE780,1:POKE781,1:POKE782,{secondary}:SYS65466\n'
+                    'POKE780,0:POKE781,249:POKE782,64:SYS65493\n')
+        ram, screen = run(commands, extension="native", tape=tape)
+        end = address + len(data)
+        assert ram[address:end] == data and not ram[783] & 1, screen
+        assert int.from_bytes(ram[781:783], "little") == end, screen
+
+    load_at(0, 0x40f9, before[0x801:end])
+    load_at(1, 0x801, before[0x801:end])
+    # A fixed-address header overrides the requested destination even for SA=0.
+    tape.write_bytes(initial)
+    before, screen = run('POKE44,16:POKE4096,0:NEW\n10 PRINT "FIXED"\nSAVE"FIXED",1,1\n',
+                         extension="native", tape=tape, record=True)
+    assert "SAVING FIXED" in screen and "ERROR" not in screen, screen
+    end = int.from_bytes(before[45:47], "little")
+    load_at(0, 0x1001, before[0x1001:end])
+    print("Datasette: stock/native TAP exchange, relocatable and fixed headers OK")
     tape.write_bytes(initial)
     _, screen = run('10 OPEN 3,1,1,"DATA":PRINT#3,"ALPHA":CLOSE3\nRUN\n',
                     extension="native", tape=tape, record=True)

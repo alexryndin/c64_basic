@@ -119,6 +119,13 @@ def basic(text):
         ("inloop jsr ptrget|sta forpnt|sty forpnt+1", "inloop jsr getdest"),
         ("getfor jsr ptrget|stxfor sta forpnt|sty forpnt+1|jsr fndfor",
          "getfor jsr getdest|nextloop jsr fndfor"),
+        ("lda #<ldfone|ldy #>ldfone|sta index1|sty index1+1|jmp forpsh",
+         "jsr pushlimit"),
+        ("oneon jsr sign|jsr pushf", "oneon jsr sign|sta facsgn|jsr pushf"),
+        # FOR prevents subscripts and integer names until PTRGET clears SUBFLG.
+        ("for lda #128|sta subflg", "for sec|ror subflg"),
+        # CMP #pi already cleared carry for every token other than PI.
+        ("bit dores|bmi ploop|sec|sbc #127", "bit dores|bmi ploop|sbc #126"),
         ("next bne getfor|ldy #0|beq stxfor",
          "getdest jsr ptrget|sta forpnt|sty forpnt+1|rts|next bne getfor|lda #0|sta forpnt+1|beq nextloop"),
         # NEXT: FNDFOR's matching CMP sets carry. Both fields fit in page
@@ -139,7 +146,8 @@ def basic(text):
          "varend bit inpflg|bpl vary0|lda inpptr|ldy inpptr+1|jmp resfin|vary0 lda (inpptr,x)"),
         # Only pages zero and two need a copy. GARBA2 returns with
         # carry set from the final comparison against STREND.
-        ("lda strng1+1|beq strcp|cmp #bufpag|bne putnew", "lda strng1+1|and #255-bufpag|bne putnew"),
+        ("ldx strng1+1|bcc strst2|inx|strst2 stx strng2+1|lda strng1+1|beq strcp|cmp #bufpag|bne putnew",
+         "lda strng1+1|tax|bcc strst2|inx|strst2 stx strng2+1|and #255-bufpag|bne putnew"),
         ("jsr garba2|lda #128|sta garbfl", "jsr garba2|ror garbfl"),
         ("movstr stx index|sty index+1", "movstr jsr fretrt"),
         # Return through the same TXTPTR store on INPUT retry and RUN.
@@ -200,7 +208,7 @@ def basic(text):
         ("ldx txtptr|bne frmev1|dec txtptr+1|frmev1 dec txtptr", "jsr backchar"),
         ("ldx txtptr|bne finre2|dec txtptr+1|finre2 dec txtptr",
          "jsr backchar"),
-        ("frmevl jsr backchar", "backchar ldx txtptr|bne :+|dec txtptr+1|: dec txtptr|rts|frmevl jsr backchar"),
+        ("frmevl jsr backchar", "backchar ldx txtptr|bne :+|dec txtptr+1|: dec txtptr|ldy #0|rts|frmevl jsr backchar"),
         # Common signed mantissa and return paths.
         ("tax|lda #$ff|sta bits|jsr negfch|txa", "tay|lda #$ff|sta bits|jsr negfch|tya"),
         ("sta facsgn|eor argsgn|sta arisgn|lda facexp|jmp faddt",
@@ -237,8 +245,11 @@ def basic(text):
         # carry. The subscript check also enters INLPN1 via BCC.
         ("bvc notdim|pla|clc|adc #1", "bvc notdim|pla|adc #1"),
         ("inlpn1 lda curtol+1|ora curtol|clc", "inlpn1 lda curtol+1|ora curtol"),
-        # A positive decimal position starts directly with a digit.
-        ("stx deccnt|txa|beq fout39|bpl fout8", "stx deccnt|dex|bpl fout8|inx"),
+        # CMP also catches negative decimal positions as unsigned values
+        # >= 11, setting carry for FOUT6 in either case.
+        ("bmi foutpi|cmp #addpr2+addprc+$08", "cmp #addpr2+addprc+$08"),
+        ("stx deccnt|txa|beq fout39|bpl fout8", "stx deccnt|dex|bpl fout8"),
+        ("sta fbuffr-1,y|txa|beq fout16", "sta fbuffr-1,y|inx|beq fout16"),
         # POLY1 loads Y=0 for TEMP_F2 after every addition, including
         # the last. Equal exponents in FADD can themselves leave Y nonzero.
         ("jsr poly1|lda #<tempf1|ldy #>tempf1|jmp fmult", "jsr poly1|lda #<tempf1|jmp fmult"),
@@ -317,10 +328,10 @@ def basic(text):
 # source that are entered through JSR/JMP only and leave through RTS/JMP.
 BLOCKS = {
     "copychar": ("copychar", "crunch"),
-    "restor": ("restor", "iscntc"), "nmil": ("nmil", "inprt"), "itemsize": ("itemsize", "notfdd"),
+    "restor": ("restor", "iscntc"),
     "getdest": ("getdest", "next"), "cat": ("cat", "freedesc"), "cksma0": ("cksma0", "sqr"),
     "setend": ("setend", "fndlin"), "shiftr": ("shiftr", "fone"), "swapinput": ("swapinput", "read"),
-    "sqr05": ("sqr05", "sqr20"), "logcn2": ("logcn2", "sqr05"), "fr4": ("fr4", "sincon"),
+    "sqr05": ("sqr05", "sqr20"), "logcn2": ("logcn2", "sqr05"),
     "conversions": ("conversions", "checkseg"), "accum16": ("accum16", "readint"),
     "readint": ("readint", "let"),
     "fingo": ("fingo", "orop"),
@@ -332,14 +343,14 @@ BLOCKS = {
     "rmulc": ("rmulc", "raddc"), "mov3f": ("mov3f", "movfm"),
     "freedesc": ("freedesc", "movins"),
     "weights": ("weights", "cksma0"), "iscomma": ("iscomma", "snerr"), "n0999": ("n0999", "n9999"),
-    "words": ("words", "fremes"), "fndfor": ("fndfor", "bltu"), "tryagn": ("tryagn", "getdest"),
-    "sqr20": ("sqr20", "neghlf"), "neghlf": ("neghlf", "log2"),
+    "fndfor": ("fndfor", "bltu"), "tryagn": ("tryagn", "getdest"),
+    "sqr20": ("sqr20", "log2"),
     "incfac": ("incfac", "overr"), "tanpro": ("tan", "tantail"),
-    "n9999": ("n9999", "nmil"),
+    "n9999": ("n9999", "bootconst"),
 }
 
 # Segments of the inline assembler (src/inline.s), placed like blocks.
-SEGMENTS = {"ENCODE", "LOOKUP", "ADDRESS", "ASM", "OPERAND", "IDENTIFIER", "NUMBER",
+SEGMENTS = {"ENCODE", "LOOKUP", "ADDRESS", "ASM", "OPERAND", "NUMBER",
             "OP_letter0"}
 
 # The plan: blocks, reservations and assembler segments in front of stock
@@ -349,42 +360,43 @@ SEGMENTS = {"ENCODE", "LOOKUP", "ADDRESS", "ASM", "OPERAND", "IDENTIFIER", "NUMB
 # `python3 tools/native.py --measure` prints the room of every slot and
 # `--pack` re-solves the assignment with OR-Tools.
 slots = {
-    "bltu": ["cat", "exignt", "ENCODE"],
-    "list": ["itemsize"],
-    "ngone": ["fr4", "restor"],
-    "let": ["readint", "number_error"],
-    "printn": ["setend", "weights"],
-    "strout": ["nmil"],
-    "outspc": ["n32768"],
-    "frmnum": ["words", "OPERAND"],
-    "eval": ["backchar"],
+    "bltu": ["ASM", 2],
+    "list": ["copychar"],
+    "for": ["n32768"],
+    "ngone": ["pi2", "restor"],
+    "let": ["LOOKUP", 1],
+    "printn": ["negfac", 1],
+    "strout": ["n0999"],
+    "outspc": ["setend"],
+    "frmnum": ["NUMBER"],
+    "eval": ["inputchan"],
     "qdot": ["conversions"],
     "notop": ["cksma0", 1],
     "orop": ["accum16"],
-    "ptrget": ["logcn2", 2],
-    "flpint": ["copychar", "LOOKUP"],
+    "ptrget": ["n9999", "tanpro"],
+    "flpint": ["shiftr", "weights"],
     "isary": ["incfac"],
     "fre": ["bvtrs"],
-    "frestr": ["n0999", "NUMBER"],
+    "frestr": ["OPERAND"],
     "gtbytc": ["tryagn"],
     "fsub": ["getdest"],
-    "fadd": ["inputchan"],
-    "log": ["pi2", "ASM"],
+    "fadd": ["backchar"],
+    "log": ["iscomma", "ENCODE"],
     "conupk": [3],
     "fdiv": ["fmaptr"],
-    "movfm": ["fingo", "mov3f", "n9999"],
+    "movfm": ["fingo", "mov3f", "raddc"],
     "qint": ["freedesc"],
-    "int": ["tanpro"],
-    "inprt": ["neghlf"],
-    "sqr": ["shiftr", "sqr05", "raddc", "OP_letter0", 1],
-    "finlog": [3],
+    "int": ["logcn2"],
+    "finlog": [4],
+    "inprt": ["sqr20"],
+    "sqr": ["ADDRESS", 2],
     "fpwrt1": ["rmulc"],
-    "rnd": ["negfac", "sqr20"],
+    "rnd": ["number_error"],
     "cos": ["fndfor", 1],
-    "tantail": ["IDENTIFIER", 2],
+    "tantail": ["readint", "exignt"],
     "atn": ["swapinput", 1],
-    "panic": ["iscomma"],
-    "$tail": ["log2", "ADDRESS"],
+    "panic": ["sqr05", 1],
+    "$tail": ["cat", "log2", "OP_letter0"],
 }
 TAIL_SLOT = "$tail"
 # A block that only works in one slot: ERRDIR reaches the RTS inside the
@@ -398,7 +410,7 @@ FIXED = {"bvtrs": "fre", "restor": "ngone"}
 # LIST with an upper bound falls through to LSTEND; odd powers of a
 # negative number fall through to NEGOP. Insert only before the branch
 # targets LIST and FPWRT1, never on either fall-through path.
-PIN_OF = {"bltu": "bltuc", "list": "lstend", "let": "tistring", "isary": "fcerr",
+PIN_OF = {"bltu": "bltuc", "list": "lstend", "for": "newstt", "let": "tistring", "isary": "fcerr",
           "fpwrt1": "negop", "panic": "ready"}
 
 
@@ -488,13 +500,27 @@ def kernal(text):
         (".res 28, $aa", ""),
         ("ldy #0|sty blnon|jsr dspp", "lsr blnon|jsr dspp"),
         ("jsr finput|cpx lsxp", "cpx lsxp|beq :+|jsr findst|cpx lsxp|:"),
+        # PRT preserves A, including for Return.
+        ("clp21 lda #$d", "clp21"),
         # Share the IEC sequence used in OPEN/SAVE/CLOSE.
         ("lda fa|jsr listn|lda sa", "jsr listenfa"),
         ("openi lda sa", "listenfa lda fa|jsr listn|lda sa|rts|openi lda sa"),
+        ("lda fa|jsr talk|lda sa|jsr tksa", "jsr talkfa"),
+        # JLTLK compares LA against LAT,X without changing A. The
+        # matching byte can be used directly, as can the new LA on OPEN.
+        ("jz100 lda lat,x|sta la", "jz100 sta la"),
+        ("op110 inc ldtnd|lda la|sta lat,x", "op110 inc ldtnd|sta lat,x"),
+        # Copying the last slot to itself is harmless.
+        ("cpx ldtnd|beq jx170|ldy ldtnd", "ldy ldtnd"),
+        ("jsr openi|bcc op175", "jsr openi|rts"),
         # GN232 always clears carry. OPENI already checks FNLEN before LISTN.
         ("jsr gn232|bcs bn33|cmp #00", "jsr gn232|cmp #00"),
         ("lda fnlen|beq op45|ldy #0", "ldy #0"),
-        ("ldy #ms6-ms1|jsr msg", "jsr msg"),
+        ("clsei2 clc|rts", "clsei2 clc|sv115 rts"),
+        # Screen, keyboard and both RS-232 devices open without a name.
+        ("op150 cmp #2|bne op152|jmp opn232", "op150 cmp #2|beq opn232"),
+        # ASL doubles the low nibble; neither table read alters carry.
+        ("lda baudo-2,x|jmp opn027", "lda baudo-2,x|bcc opn027"),
         # Both prompts end in PLAY ON TAPE. Print the two prefixes
         # independently; MSG preserves the ordinary BSOUT interface.
         ('ms7 .byt $d,"PRESS PLAY ON TAP",$c5|ms8 .byt "PRESS RECORD & PLAY ON TAP",$c5',
@@ -533,11 +559,11 @@ def skeleton_segments():
 # The editor starts at the stock $E500: programs enter its internals through
 # SYS (58629 SCREEN, 58692 clear screen, 58726 home, 58732 set cursor).
 kernal_areas = [
-    (0xe500, 0xe9ff, "EDITOR OP_letter1 WEIGHTSLO"),
+    (0xe500, 0xe9ff, "EDITOR OP_letter1 WEIGHTSLO KEYS"),
     (0xe9ff, 0xea31, "CLEARLINE ERRMSG WEIGHTSMID TEN"),
-    (0xea31, 0xed09, "KEYBOARD KEYS OP_patterns"),
+    (0xea31, 0xed09, "KEYBOARD ARRAYSIZE OP_patterns"),
     (0xed09, 0xeebb, "SERIAL"),
-    (0xeebb, 0xf69b, "RS232 MESSAGES CHANNEL INMSG OP_bases SHORTMSG OP_offsets PI"),
+    (0xeebb, 0xf69b, "RS232 MESSAGES CHANNEL INMSG OP_bases SHORTMSG OP_offsets PI FR4 NEGHF BOOTMSG"),
     (0xf69b, 0xf72c, "TIME ERROR"),
     (0xf72c, 0xf8e2, "TAPE RADICES CHECKSUM SPECIAL"),
     (0xf8e2, 0xfce2, "TAPEIRQ"),
@@ -802,7 +828,7 @@ def verify_calls(symbols):
         r"^(\w+) +([0-9A-F]{6}) +[0-9A-F]{6} +[0-9A-F]{6} ",
         (out / "rom.map").read_text(), re.M)}
     listing = (out / "basic.lst").read_text()
-    pattern = r"^([0-9A-F]{6})r +1 +20 rr rr .*\bjsr (pushf1?|ptrget|ptrgt[123])\b"
+    pattern = r"^([0-9A-F]{6})r +1 +20 rr rr .*\bjsr (pushf1?|pushlimit|ptrget|ptrgt[123])\b"
     callers, stack = [], []
     segment = None
     for line in listing.splitlines():
@@ -814,9 +840,9 @@ def verify_calls(symbols):
             segment = stack.pop()
         elif match := re.match(pattern, line):
             callers.append((bases[segment] + int(match[1], 16) + 2, match[2]))
-    assert len(callers) == 7, callers
+    assert len(callers) == 8, callers
     for ret, target in callers:
-        if target.startswith("pushf"):
+        if target.startswith("push"):
             assert ret & 255 != 255, "PUSHF cannot increment the return page"
         elif ret + 1 != symbols[".isvret"]:
             assert (ret + 1) & 255 != symbols[".isvret"] & 255, "PTRGET caller collision"

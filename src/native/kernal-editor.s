@@ -92,14 +92,12 @@ scrlin tya
     sta eal
     jsr setpnt
     jsr scolor
-    lda ldtb1,x
-    asl
-    pha
+    ; Copy just the continuation bit. Source and destination are
+    ; different rows, even when scrolling a two-line logical line.
+    asl ldtb1,x
     lda ldtb1,y
     asl
-    pla
-    ror
-    sta ldtb1,x
+    ror ldtb1,x
     lda ldtb1,y
     and #3
     ora #>viccol
@@ -333,17 +331,19 @@ vpan jsr panic
 
 ;@ ldtb2 talk
     .segment "SERIAL"
-;@ initv lp2
+; CLALL2 resets DFLTO/DFLTN. VIC registers 0..16 start at zero;
+; load the remaining registers from the table in the original order.
+;@ panic lp2
+panic ldx #3
+    jsr clall2
 initv ldx #47
-px4 lda tvic-18,x
-    sta vicreg-1,x
-    dex
-    cpx #17
-    bne px4
-    lda #0
+px4 lda #0
+    cpx #18
+    bcc :+
+    lda tvic-18,x
 :   sta vicreg-1,x
     dex
-    bne :-
+    bne px4
     rts
 ;@ tvic runtb
 tvic .byte $9b,55,0,0,0,$08,0,$14,$0f,0,0,0,0,0,0

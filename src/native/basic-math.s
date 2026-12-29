@@ -307,9 +307,20 @@ pulstk pla
     eor facsgn
     sta arisgn
 
-;@ forpsh qop
+; The FOR limit has just the five packed bytes. The step and the
+; expression stack also include the sign byte. ROUND preserves Y.
+;@ pushf1 qop
+pushf1 ldx optab,y
+pushf
+    ldy #5
+    .byte $2c
+pushlimit ldy #4
+    pla
+    sta index1
+    inc index1
+    pla
+    sta index1+1
 forpsh jsr round
-    ldy #4
 :   lda facexp,y
     pha
     dey

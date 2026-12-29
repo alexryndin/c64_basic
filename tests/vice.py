@@ -195,7 +195,8 @@ LIST
 
 
 def check_hello(ram, screen):
-    assert ram[0xc00e:0xc01e] == b"HELLO FROM 6510\x00", screen
+    assert ram[0xc009:0xc00b] == b"\xe0\x10", screen  # CPX #16
+    assert ram[0xc00e:0xc01e] == b"HELLO FROM 6510\r", screen
     assert "RUN HELLO FROM 6510 READY." in " ".join(screen.split()), screen
 
 
@@ -236,6 +237,62 @@ LIST
     assert "ILLEGAL QUANTITY ERROR IN 20" in " ".join(screen.split()), screen
     assert ram[0xcfff] == 42, "a first-pass overflow wrote a partial string"
     print(f"{extension}: TEXT, raw PETSCII, branches, LIST and ROM bounds OK")
+
+
+def check_blocks(extension):
+    def assemble(lines, expected=None, *, org=0xc0fc, error=None):
+        body = "".join(f"{i} ! {line}\n" for i, line in enumerate(lines, 20))
+        program = f"10 !ORG ${org:04X}\n{body}99 !END\n"
+        ram, screen = run(program + f"POKE{org},42:POKE{org+1},42\nRUN\n", extension=extension)
+        if error:
+            assert f"?{error} ERROR IN 20" in " ".join(screen.split()), (body, screen)
+            # An instruction's opcode may already be present when a
+            # forward reference fails on pass two. Never truncate its operand.
+            if lines[0].startswith("LDX #"):
+                assert ram[org:org+2] == b"\xa2*", (body, ram[org:org+2])
+            else:
+                assert ram[org] == 42, (body, "unexpected write")
+        else:
+            actual = ram[org:org+len(expected)]
+            assert actual == expected and "ERROR" not in screen, (body, actual.hex(), screen)
+
+    # Forward and backward differences, including a borrow across a page.
+    for org in (0xc000, 0xc0fc):
+        assemble(["TEXT MSGEND-MESSAGE", "MESSAGE:", 'TEXT $93,$05,"HELLO",$0D',
+                  "MSGEND:", "LDX #MSGEND-MESSAGE", "TEXT 0,$22,%10101010,$FF"],
+                 bytes.fromhex("08 93 05 48 45 4c 4c 4f 0d a2 08 00 22 aa ff"), org=org)
+    assemble(["LDX #MSGEND-MESSAGE", "LDA MESSAGE-1,X", "TEXT MSGEND-MESSAGE",
+              "MESSAGE:", 'TEXT 0,"A,;:",$FF ; comment', "MSGEND:", "TEXT MSGEND-MESSAGE"],
+             bytes.fromhex("a2 06 bd 01 c1 06 00 41 2c 3b 3a ff 06"))
+    assemble(["BNE SKIP", 'TEXT ""," A ",%1100', "SKIP:", "TEXT SKIP-SKIP", "BEQ SKIP"],
+             bytes.fromhex("d0 04 20 41 20 0c 00 f0 fd"))
+    # A small difference still takes two address bytes. Plain literals
+    # retain zero-page selection. Count the instructions themselves, too.
+    assemble(["LDA E-S", "S:", "LDA $FF", "LDA $100", "E:", "LDA E-S", "TEXT E-S"],
+             bytes.fromhex("ad 05 00 a5 ff ad 00 01 ad 05 00 05"))
+    assemble(["TEXT $FFFF-65535,256-1", "LDY #$100 - %1", "JMP $FFFF-0"],
+             bytes.fromhex("00 ff a0 ff 4c ff ff"))
+    for n in (0, 1, 255, 256):
+        data = ['TEXT "' + "A" * min(50, n-i) + '"' for i in range(0, n, 50)]
+        block = ["S:", *data, "E:"]
+        if n == 256:
+            for prefix in ("TEXT", "LDX #"):
+                assemble([prefix + " E-S", *block], error="ILLEGAL QUANTITY")
+        else:
+            assemble(["TEXT E-S", *block, "LDX #E-S"], bytes([n]) + b"A"*n + bytes([0xa2, n]))
+    for base in (0, 128):
+        lines = ["TEXT " + ",".join(f"${n:02X}" for n in range(i, i+16))
+                 for i in range(base, base+128, 16)]
+        assemble(lines, bytes(range(base, base+128)))
+    assemble(["TEXT 0,1,$FF"], b"\0\1\xff", org=0xcffd)
+    assemble(["TEXT 0,1,$FF"], org=0xcffe, error="ILLEGAL QUANTITY")
+    for field in ("0,", "0,,1", ",1", '"A",', '"A"0', '1,"OPEN', "E-MISSING",
+                  "MISSING-E", "0-", "-1", "2-1-1", "1+2"):
+        assemble(["TEXT " + field, "E:"], error="SYNTAX")
+    for line in ("TEXT 256", "TEXT 0-$FFFF", "TEXT 65535-1", "TEXT S-E", "TEXT S",
+                 "LDA #256", "LDA #0-1", "LDA S-E", "LDA $10-$11,X"):
+        assemble([line, "S:", "TEXT 5", "E:"], error="ILLEGAL QUANTITY")
+    print(f"{extension}: all 256 bytes, mixed TEXT, block lengths, addressing and errors OK")
 
 
 def check_native_control_flow():
@@ -482,10 +539,17 @@ def check_disk(export=False, extension="cart"):
             native, screen = run('LOAD"DEMO",8\nRUN\n', disk=disk, extension="native")
             assert native[0x801:end] == before[0x801:end], screen
             assert native[0xd020] & 15 == 2 and "BACK TO BASIC" in screen, screen
-            text = Path("examples/text.bas").read_text()
-            run(text + 'SAVE"TEXT",8\n', disk=disk, extension="native")
-            for target in ("cart", "native"):
-                check_hello(*run('LOAD"TEXT",8\nRUN\n', disk=disk, extension=target))
+        text = Path("examples/text.bas").read_text()
+        before, _ = run(text + 'SAVE"TEXT",8\n', disk=disk, extension="native" if export else extension)
+        end = int.from_bytes(before[45:47], "little")
+        for target in (("cart", "native") if export else (extension,)):
+            after, screen = run('LOAD"TEXT",8\nLIST\nRUN\nRUN\n', disk=disk, extension=target)
+            assert before[0x801:end] == after[0x801:end], screen
+            assert '110 ! TEXT "HELLO FROM 6510",$0D' in screen, screen
+            assert "70 ! CPX #MSGEND-MESSAGE" in screen, screen
+            assert " ".join(screen.split()).count("RUN HELLO FROM 6510 READY.") == 2, screen
+            check_hello(after, screen)
+        if export:
             shutil.copyfile(disk, "build/demo.d64")
             print("Created build/demo.d64 and verified it on both cartridge and native ROMs")
     print("SAVE and LOAD across cold boots preserve the inline program")
@@ -549,6 +613,7 @@ if __name__ == "__main__":
             check_example(example, extension="native")
             check_labels("native")
             check_text("native")
+            check_blocks("native")
             check_native_control_flow()
             check_native_extension()
             check_hex()
@@ -573,9 +638,10 @@ if __name__ == "__main__":
         check_basic()
         check_labels()
         check_memory()
-        check_disk()
         for extension in ("cart", "ram"):
             check_text(extension)
+            check_blocks(extension)
+            check_disk(extension=extension)
             check_opcodes(extension)
         check_messages()
     assert cartridge.read_bytes() == image, "VICE changed the cartridge image"

@@ -76,7 +76,6 @@ number_syntax ldx #errsn
     bvc @error
     pla                         ; discard JSR PARSE_HEX
     pla
-    ldy #0
 :   jsr backchar
     lda (txtptr),y
     cmp #'['
@@ -126,9 +125,10 @@ finec jsr chrget
 finec2 lda tenexp
     bit expsgn
     bpl fine1
-    eor #$ff
-    clc
-    adc #1
+    ; Only FINEC can reach here with a negative exponent. Its final
+    ; CHRGET returned carry set (non-digit), and BIT preserved it.
+    lda #0
+    sbc tenexp
 
 ;@ fine1 findig
 fine1 sec
@@ -210,6 +210,20 @@ saveit php
     .pushseg
     .segment "PI"
 pival .byt $82,$49,$0f,$da,$a1
+    .popseg
+
+; The quarter that SIN and COS subtract and add lives next to PI.
+;@ fr4 sincon
+    .pushseg
+    .segment "FR4"
+fr4 .byt $7f,$00,$00,$00,$00
+    .popseg
+
+; LOG adds -0.5 through the stock FADD with this KERNAL constant.
+;@ neghlf log2
+    .pushseg
+    .segment "NEGHF"
+neghlf .byt $80,$80,$00,$00,$00
     .popseg
 
 ; EVAL has just checked the first character and reset X. Skip the
@@ -337,9 +351,7 @@ doand and faclo
 ;@ strcmp goflot
 strcmp dec opmask
     jsr frefac
-    sta dsctmp
-    stx dsctmp+1
-    sty dsctmp+2
+    jsr savedesc
     lda argmo
     ldy argmo+1
     jsr fretmp

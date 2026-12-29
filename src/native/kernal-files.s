@@ -27,9 +27,8 @@ localchan lsr
     lda sa
     cmp #$60
     beq inputdev
-    dex
-    bmi badin
-    inx
+    txa                          ; CHANSTATUS reloads FA
+    beq badin
     bne chanstatus
 inputdev txa
     beq chanstatus
@@ -38,15 +37,9 @@ badin
     jmp error6
 serialchan cpx #0
     bne serialout
-    jsr talk
-    lda sa
-    bpl :+
-    jsr tkatn
+    jsr talkfa
     jmp chanstatus
-:   jsr tksa
-    jmp chanstatus
-serialout jsr listn
-    lda sa
+serialout jsr listenfa
     bpl :+
     jsr scatn
     bne chanstatus
@@ -58,6 +51,12 @@ chanstatus lda fa
 setchan sta dfltn,x
     clc
     rts
+talkfa lda fa
+    jsr talk
+    lda sa
+    bmi :+
+    jmp tksa
+:   jmp tkatn
 
 ; Both OPEN and LOAD accept an empty filename to find any tape header.
 ;@ op155 op200
@@ -80,10 +79,7 @@ nload sta verck
     sta status
     jsr filedev
     bcc ld104
-    ldy fnlen
-    bne ld25
-    jmp error8
-;@ ld100 ld170
+;@ ld100 ld179
 ld104 jsr cste1
     bcs ld190
     jsr luking
@@ -91,10 +87,32 @@ ld112 jsr faf
     bcc ld170
     beq ld190
     bcs ld90
+ld170 lda status
+    and #sperr
+    sec
+    bne ld190
+    cpx #plf
+    beq ld177
+    cpx #blf
+    bne ld112
+    lda sa
+    beq ld179
+ld177 ldy #1
+    lda (tape1),y
+    sta memuss
+    iny
+    lda (tape1),y
+    sta memuss+1
 ;@ nsave sv25
 filedev lda fa
     cmp #4
-    bcs validdev
+    bcc localfile
+    ldy fnlen
+    bne validdev
+    pla
+    pla
+    jmp error8
+localfile
     cmp #1
     bne badtape
     jsr zzz
@@ -108,14 +126,11 @@ nsave jsr filedev
     bcc sv102
     lda #$61
     sta sa
-    ldy fnlen
-    bne sv25
-    jmp error8
 ;@ sv100 sv105
 sv102 jsr cste2
     bcs sv115
     jsr saving
-;@ sv105 sv110
+;@ sv105 udtim
 sv105 lda sa
     and #1
     asl
@@ -126,9 +141,24 @@ sv105 lda sa
     bcs sv115
     lda sa
     and #2
-    beq sv110
+    beq sv115                   ; TWRT returned carry clear
     lda #eot
     jmp tapeh
+    .segment "TIME"
+
+; SAVING and SEARCHING FOR share the final MSG call and filename loop.
+;@ luking outfn
+saving lda msgflg
+    bpl ld115
+    ldy #ms11-ms1
+    bne withname
+luking lda msgflg
+    bpl ld115
+    ldy #ms5-ms1
+    jsr msg
+    lda fnlen
+    beq ld115
+withname jsr msg
 
 ;@ ld179 ld180
 ld179 ldy #1

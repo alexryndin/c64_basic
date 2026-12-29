@@ -112,6 +112,8 @@ varok lda #7
 ; Name bits select five bytes for a real, three for a string and
 ; two for an integer. Reuse this calculation for each array reference.
 ;@ notfdd loppta
+    .pushseg
+    .segment "ARRAYSIZE"
 itemsize ldx #5
     lda varnam
     bpl :+
@@ -121,6 +123,7 @@ itemsize ldx #5
     dex
     dex
 :   rts
+    .popseg
 notfdd jsr fmaptr
     jsr reason
     jsr itemsize

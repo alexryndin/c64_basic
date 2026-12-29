@@ -72,6 +72,18 @@ lineheader iny
     .segment "INMSG"
 ;@ reddy reddy
     .popseg
+; The file routines leave room for the boot suffix and one constant.
+;@ words words
+    .pushseg
+    .segment "BOOTMSG"
+;@ fremes fremes
+    .popseg
+;@ nmil nmil
+bootconst
+    .pushseg
+    .segment "BOOTMSG"
+;@ inprt inprt
+    .popseg
 
 ; The final four bytes of -32768 also start the constant 0.5.
 ;@ n32768 flpint

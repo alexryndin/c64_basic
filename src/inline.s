@@ -158,8 +158,7 @@ next:
     bne bad_line
     jsr chrget
 .endif
-    tax
-    beq next
+    beq next                    ; FINISH rejects ':' (also sets Z)
     cmp #';'
     beq next
     jsr identifier
@@ -170,16 +169,48 @@ next:
     jsr define
 skip_delimiter:
     jsr advance
-    ; CHRGET leaves carry set on all legal line terminators. For an
-    ; unexpected digit after a colon or quote, fall through to the error.
     bcs next
 
 bad_line:
     jmp snerr
+
+; A quoted field copies PETSCII literally. All other fields use the same
+; expression as the immediate operand of an instruction.
+text:
+    ldx #key_text-keys
+    jsr keyword
+@field:
+    cmp #34
+    beq @string
+    jsr expression
+    jsr emitbyte
+    bcc @comma
+@string:
+    ldy #0
+@char:
+    iny
+    read_byte txtptr
+    beq bad_line
+    cmp #34
+    beq @close
+    jsr emit
+    bcc @char
+@close:
+    jsr advance
+@comma:
+.ifdef NATIVE
+    jsr iscomma
+.else
+    jsr chrgot
+    cmp #','
+.endif
+    bne next
+    jsr chrget
+    jmp @field
+
 instruction:
     cpy #3
     bne text
-    dey
     ldx #mnemonics-1
 @find:
     lda value
@@ -215,29 +246,12 @@ finish:
 @done:
     rts
 
-; CHRGET skips spaces, so use raw reads between the quotes. EMIT
-; preserves Y, counts bytes on pass one and writes them on pass two.
-text:
-    ldx #key_text-keys
-    jsr keyword
-    cmp #34
-    bne bad_line
-    ldy #0
-@char:
-    iny
-    read_byte txtptr
-    beq bad_line
-    cmp #34
-    beq skip_delimiter
-    jsr emit
-    bcc @char
-
 .ifdef NATIVE
     .segment "ENCODE"
 .endif
 found:
     stx op
-    jsr advance
+    jsr past_token
     jsr operand
     txa
     ldx op
@@ -293,23 +307,21 @@ found:
     ldx mode
     beq @done
     cpx #8
-    bcc :+
+    bcc @short
     lda value
     jsr emit
     lda value+1
-    bcc @last                   ; emit succeeded with PC below $d000
-:
-    lda value+1
-    bne bad_range
+    bcc @last
 @byte:
     lda value
 @last:
     jsr emit
+    bcc @done
+@short:
+    jsr emitbyte
 @done:
     jmp next
 
-; Keep the syntax error within branch range of both the mode and
-; the number parser in the native ROM.
 @implied:
     tay
     beq @valid
@@ -317,6 +329,10 @@ bad_mode:
     jmp snerr
 bad_range:
     jmp fcerr
+emitbyte:
+    lda value+1
+    bne bad_range
+    lda value
 emit:
     ldx pc+1
     cpx #$c0
@@ -332,6 +348,38 @@ emit:
     inc pc+1
 :   rts
 
+; A difference always uses absolute addressing in memory operands, even
+; when both labels resolve to the same page. Its width cannot change
+; between passes. In byte contexts check the result only once it is known.
+.ifdef NATIVE
+    .segment "ASM"
+.endif
+expression:
+    jsr address
+    cmp #'-'
+    bne @done
+    lda value+1
+    pha
+    lda value
+    pha
+    jsr chrget
+    jsr address
+    ; CHRGET sets carry on every valid delimiter after the second term.
+    pla
+    sbc value
+    sta value
+    pla
+    ldx pass
+    beq @high
+    sbc value+1
+    jcc fcerr
+    tax
+@high:
+    stx value+1
+    ldx #11
+@done:
+    rts
+
 ; Modes: implied, relative, immediate, zp, zp,X, zp,Y, (zp,X), (zp),Y,
 ; three unused, absolute, absolute,X, absolute,Y, (absolute).
 .ifdef NATIVE
@@ -346,17 +394,12 @@ operand:
     cmp #'#'
     bne :+
     jsr chrget
-    jsr number
+    jsr expression
     ldx #2
     bne setmode
 :   cmp #'('
     beq indirect
-    jsr address
-    ldx #3
-    ldy value+1
-    beq :+
-    ldx #11
-:
+    jsr expression
 .ifdef NATIVE
     jsr iscomma
 .else
@@ -380,12 +423,7 @@ setmode:
 indirect:
     jsr chrget
     jsr address
-.ifdef NATIVE
-    jsr iscomma
-.else
-    jsr chrgot
     cmp #','
-.endif
     bne :+
     ldx #key_indirect-keys
     jsr keyword
@@ -412,35 +450,43 @@ bad_address = bad_operand
 
 .ifdef NATIVE
     .segment "ADDRESS"
-bad_address:
-    jmp snerr
 .endif
 address:
     cmp #'A'
-.ifdef NATIVE
-    jcc number
-.else
-    bcc number
-.endif
+    bcs @label
+    jsr number
+    ldx #3
+    ldy value+1
+    beq :+
+    ldx #11
+:   jmp chrgot
+@label:
     jsr identifier
-    tya                         ; nonzero name length forces absolute mode on pass one
-    ldx pass
+    lda pass                    ; unknown byte operand: defer the range check
     beq @high
     jsr lookup
     bcc bad_address
+.ifdef NATIVE
+    ; SLOT is INDEX. LOOKUP succeeded with Y=0. Skip the source
+    ; pointer and fetch the two address bytes into X/A.
+    iny
+    jsr straddr
+    stx value
+.else
     ldy #2
     read_byte slot
     sta value
     iny
     read_byte slot
+.endif
 @high:
     sta value+1
     ldy len
+    ldx #11
 .ifdef NATIVE
-    bne past_token              ; a label always has at least one character
+    bne past_token
 .else
-    dey
-    jmp advance
+    jmp past_token
 .endif
 
 .ifdef NATIVE
@@ -570,9 +616,8 @@ init_number:
     cmp #<((']' ^ '0') - ('A' ^ '0'))
     bne @empty
 :   rts
-    .segment "IDENTIFIER"
-bad_label:
-    jmp snerr
+    .segment "OPERAND"
+bad_label = bad_operand
 .else
     lda len
     bne valid_name
@@ -614,6 +659,8 @@ valid_name:
 
 .ifdef NATIVE
     .segment "ADDRESS"
+bad_address:
+    jmp snerr
 .endif
 define:
     jsr lookup
@@ -625,8 +672,7 @@ define:
     ; A slot is a pointer to the original label followed by its PC.
     ; STREND and FRETOP remain unchanged, even if BASIC throws an error.
 .ifdef NATIVE
-    lda #4
-    jsr stepdesc
+    jsr stepslot
 .else
     jsr bump_slot
 .endif
@@ -696,13 +742,16 @@ lookup:
 .endif
     beq @missing
 @test:
-.ifndef NATIVE
+.ifdef NATIVE
+    jsr readpair
+    stx nameptr
+.else
     ldy #0
-.endif
     read_byte slot
     sta nameptr
     iny
     read_byte slot
+.endif
     sta nameptr+1
     ldy len
     read_byte nameptr
@@ -725,8 +774,7 @@ lookup:
     rts
 @skip:
 .ifdef NATIVE
-    lda #4
-    jsr stepdesc
+    jsr stepslot
     beq @slot                   ; stepdesc returns A/X = slot, Y = 0
 .else
     jsr bump_slot

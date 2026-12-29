@@ -119,6 +119,8 @@ dvar3 stx hightr
     sta grbpnt
     stx grbpnt+1
 dvarts lda #3
+    .byte $2c
+stepslot lda #4                 ; inline assembler symbol, pointer + PC
 stepdesc clc
     ldx index+1
     adc index
@@ -138,6 +140,13 @@ setdesc sta index
 movins lda strng1
     ldy strng1+1
     jmp fretmp
+;@ strspa strlit
+strspa jsr getspa
+savedesc stx dsctmp+1
+    sty dsctmp+2
+    sta dsctmp
+    rts
+
 ;@ fretmp fretrt
 fretmp sta index
     sty index+1
@@ -165,7 +174,7 @@ frepla pla
     ; FRETRT follows: the string address replaces the descriptor in INDEX
 ;@ fretms fretms
 straddr iny
-    lda (index),y
+readpair lda (index),y
     tax
     iny
     lda (index),y

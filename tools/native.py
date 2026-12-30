@@ -352,21 +352,25 @@ BLOCKS = {
 
 # Segments of the inline assembler (src/inline.s), placed like blocks.
 SEGMENTS = {"ENCODE", "LOOKUP", "ADDRESS", "ASM", "OPERAND", "NUMBER",
-            "OP_letter0"}
+            "OP_letter0", "KEYWORD"}
 
 # The plan: blocks, reservations and assembler segments in front of stock
 # entry points, so that every routine lands on its V2 address. An integer
 # reserves bytes. Wherever an assembler segment is listed, BASIC continues in
-# a new ca65 segment after it. The "$tail" slot follows the last KERNAL patch.
+# a new ca65 segment after it. "$tail" follows the last KERNAL patch;
+# "$files" holds independent BASIC blocks after the KERNAL file routines.
 # `python3 tools/native.py --measure` prints the room of every slot and
 # `--pack` re-solves the assignment with OR-Tools.
+TAIL_SLOT = "$tail"
+FILE_SLOT = "$files"
 slots = {
-    "bltu": ["ASM", 2],
+    FILE_SLOT: ["sqr05", "fingo", 1],
+    "bltu": ["rmulc", "ASM"],
     "list": ["copychar"],
     "for": ["n32768"],
-    "ngone": ["pi2", "restor"],
+    "ngone": ["sqr20", "restor"],
     "let": ["LOOKUP", 1],
-    "printn": ["negfac", 1],
+    "printn": ["tanpro", 2],
     "strout": ["n0999"],
     "outspc": ["setend"],
     "frmnum": ["NUMBER"],
@@ -374,32 +378,31 @@ slots = {
     "qdot": ["conversions"],
     "notop": ["cksma0", 1],
     "orop": ["accum16"],
-    "ptrget": ["n9999", "tanpro"],
-    "flpint": ["shiftr", "weights"],
-    "isary": ["incfac"],
+    "ptrget": ["KEYWORD"],
+    "flpint": ["shiftr", "incfac"],
+    "isary": ["weights"],
     "fre": ["bvtrs"],
     "frestr": ["OPERAND"],
     "gtbytc": ["tryagn"],
     "fsub": ["getdest"],
     "fadd": ["backchar"],
-    "log": ["iscomma", "ENCODE"],
+    "log": ["log2", "ENCODE"],
     "conupk": [3],
     "fdiv": ["fmaptr"],
-    "movfm": ["fingo", "mov3f", "raddc"],
+    "movfm": ["negfac", "mov3f", 1],
     "qint": ["freedesc"],
     "int": ["logcn2"],
     "finlog": [4],
-    "inprt": ["sqr20"],
-    "sqr": ["ADDRESS", 2],
-    "fpwrt1": ["rmulc"],
+    "inprt": ["pi2"],
+    "sqr": ["ADDRESS"],
+    "fpwrt1": ["raddc"],
     "rnd": ["number_error"],
     "cos": ["fndfor", 1],
     "tantail": ["readint", "exignt"],
     "atn": ["swapinput", 1],
-    "panic": ["sqr05", 1],
-    "$tail": ["cat", "log2", "OP_letter0"],
+    "panic": ["iscomma"],
+    TAIL_SLOT: ["cat", "n9999", "OP_letter0"],
 }
-TAIL_SLOT = "$tail"
 # A block that only works in one slot: ERRDIR reaches the RTS inside the
 # vector table with a relative branch; RESTOR left of NGONE keeps NEWSTT's
 # branch to ENDCON in range while the room in front of NGONE is filled.
@@ -478,13 +481,15 @@ def place_basic(text, trial=False):
             f'\n    .segment "{item}"\n' for item in sorted(SEGMENTS))
     else:
         for slot, items in slots.items():
-            if slot != TAIL_SLOT:
+            if slot not in (TAIL_SLOT, FILE_SLOT):
                 blocks = emit(items)
                 if any(item in SEGMENTS for item in items):
                     resumed += 1
                     blocks += f'\n    .segment "S{resumed}"\n'
                 edits.append((labels[slot], labels[slot], 1, blocks))
         tail = emit(slots[TAIL_SLOT]) if slots.get(TAIL_SLOT) else ""
+        tail += ('\n    .pushseg\n    .segment "FILETAIL"\n'
+                 + emit(slots[FILE_SLOT]) + '\n    .popseg\n')
     last = len(text)
     for lo, hi, _, code in sorted(edits, reverse=True):
         assert lo <= hi <= last
@@ -559,12 +564,13 @@ def skeleton_segments():
 # stock addresses. Each area is bounded independently by ld65.
 # The editor starts at the stock $E500: programs enter its internals through
 # SYS (58629 SCREEN, 58692 clear screen, 58726 home, 58732 set cursor).
+file_area = (0xeebb, 0xf69b, "RS232 MESSAGES CHANNEL INMSG OP_bases SHORTMSG PI FR4 NEGHF BOOTMSG")
 kernal_areas = [
     (0xe500, 0xe9ff, "EDITOR OP_letter1 WEIGHTSLO KEYS"),
     (0xe9ff, 0xea31, "CLEARLINE ERRMSG WEIGHTSMID TEN"),
     (0xea31, 0xed09, "KEYBOARD ARRAYSIZE OP_patterns"),
     (0xed09, 0xeebb, "SERIAL"),
-    (0xeebb, 0xf69b, "RS232 MESSAGES CHANNEL INMSG OP_bases SHORTMSG OP_offsets PI FR4 NEGHF BOOTMSG"),
+    file_area,
     (0xf69b, 0xf72c, "TIME ERROR"),
     (0xf72c, 0xf8e2, "TAPE RADICES CHECKSUM SPECIAL"),
     (0xf8e2, 0xfce2, "TAPEIRQ"),
@@ -633,8 +639,9 @@ def branch_limits(labels, branches):
     """
     limits = {}
     for slot in slots:
-        if slot == TAIL_SLOT:
-            limits[slot] = True, 8192
+        if slot in (TAIL_SLOT, FILE_SLOT):
+            # FILETAIL is a single ca65 segment, so it only takes blocks.
+            limits[slot] = slot == TAIL_SLOT, 8192
             continue
         segment, at = labels[slot]
         room = []
@@ -715,6 +722,9 @@ def capacities():
             if slot in slots:
                 place[slot] = room
                 print(f"{slot:9} room {room:5}")
+    start, stop, names = file_area
+    place[FILE_SLOT] = stop - start - sum(segments[k][0] for k in names.split())
+    print(f"{FILE_SLOT:9} room {place[FILE_SLOT]:5}")
     return place, size, segments
 
 
@@ -743,7 +753,7 @@ def reach(labels, parked, place):
         item = block_at(segment, where)
         possible = set()
         for slot in place:
-            if slot == TAIL_SLOT or labels[slot][0] != segment:
+            if slot in (TAIL_SLOT, FILE_SLOT) or labels[slot][0] != segment:
                 continue
             pin = PIN_OF.get(slot, slot)
             end = stock[pin] - base - (labels[pin][1] - labels[slot][1])
@@ -900,7 +910,8 @@ def set_checksum(bank, offset):
 def build():
     sources("basic")
     sources("kernal")
-    areas = basic_areas() + kernal_areas
+    areas = basic_areas() + [(a, b, names + (" FILETAIL" if a == file_area[0] else ""))
+                             for a, b, names in kernal_areas]
     segments = link(areas)
     free = 0
     for start, stop, names in areas:

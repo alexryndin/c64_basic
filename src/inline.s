@@ -105,14 +105,14 @@ assemble:
 .else
     ldx curlin+1
     inx
-    beq bad_line
+    jeq snerr
 .endif
     jsr chrget
     ldx #0
     stx pass
     inx
 @save:
-    lda strend,x
+    lda fretop,x
     sta limit,x
     lda txtptr,x
     pha                         ; restore the source pointer for pass two
@@ -162,17 +162,12 @@ next:
     cmp #';'
     beq next
     jsr identifier
+    cmp #'='
+    beq :+
     cmp #':'
     bne instruction
-    ldx pass
-    bne skip_delimiter
-    jsr define
-skip_delimiter:
-    jsr advance
-    bcs next
-
-bad_line:
-    jmp snerr
+:   jsr define
+    jmp next
 
 ; A quoted field copies PETSCII literally. All other fields use the same
 ; expression as the immediate operand of an instruction.
@@ -206,7 +201,9 @@ text:
 .endif
     bne next
     jsr chrget
-    jmp @field
+    bne @field
+bad_line:
+    jmp snerr
 
 instruction:
     cpy #3
@@ -232,9 +229,10 @@ instruction:
 finish:
     jsr chrgot
     tax
-    beq @done
+    beq finishdone
     cmp #';'
     bne bad_line
+skipline:
 .ifdef NATIVE
     jmp rem
 .else
@@ -243,7 +241,7 @@ finish:
     cmp #0
     bne @comment
 .endif
-@done:
+finishdone:
     rts
 
 .ifdef NATIVE
@@ -276,16 +274,22 @@ found:
     cpx #128
     adc #0
     bne bad_range
-    beq @byte
+@byte:
+    jsr emitlow
+    bcc @done
 @lookup:
-    ldy row_index,x
+    ; tools/opcodes.py checks all 23 indices against the mode lists.
+    txa
+    eor row_index,x
+    and #31
+    tay
 @scan:
-    lda patterns,y
+    lda patterns-3,y
     and #15
     cmp mode
     beq @match
+    lda patterns-3,y
     iny
-    lda patterns-1,y
     cmp #16
     bcs @scan
     ; LDA $10,Y and JMP $10 have no short encoding. Retry 3..5 as
@@ -297,7 +301,7 @@ found:
     sta mode
     bne @lookup
 @match:
-    eor patterns,y              ; cancel the matching low nibble
+    eor patterns-3,y            ; cancel the matching low nibble
     lsr
     lsr
 @valid:
@@ -308,13 +312,8 @@ found:
     beq @done
     cpx #8
     bcc @short
-    lda value
-    jsr emit
+    jsr emitlow
     lda value+1
-    bcc @last
-@byte:
-    lda value
-@last:
     jsr emit
     bcc @done
 @short:
@@ -332,6 +331,7 @@ bad_range:
 emitbyte:
     lda value+1
     bne bad_range
+emitlow:
     lda value
 emit:
     ldx pc+1
@@ -482,12 +482,8 @@ address:
 @high:
     sta value+1
     ldy len
-    ldx #11
-.ifdef NATIVE
-    bne past_token
-.else
+    ldx #11                     ; names always use absolute direct addressing
     jmp past_token
-.endif
 
 .ifdef NATIVE
     .segment "NUMBER"
@@ -663,23 +659,29 @@ bad_address:
     jmp snerr
 .endif
 define:
+    ; The first pass validates the entire definition, including its tail.
+    ldx pass
+    beq :+
+    jmp skipline
+:
+    pha                         ; ':' for a label, '=' for a constant
     jsr lookup
 .ifdef NATIVE
     bcs bad_address
 .else
     bcs bad_name
 .endif
-    ; A slot is a pointer to the original label followed by its PC.
-    ; STREND and FRETOP remain unchanged, even if BASIC throws an error.
-.ifdef NATIVE
-    jsr stepslot
-.else
-    jsr bump_slot
-.endif
-    lda fretop
-    cmp slot
-    lda fretop+1
-    sbc slot+1
+    ; Grow down from FRETOP without changing BASIC's pointers. Each entry
+    ; is a source pointer and the 16-bit PC or literal, in that order.
+    lda limit
+    sbc #3                      ; C=0 when the name is new
+    sta limit
+    bcs :+
+    dec limit+1
+:   lda limit
+    cmp strend
+    lda limit+1
+    sbc strend+1
     jcc omerr
 .ifndef NATIVE
     ldy #0
@@ -689,21 +691,21 @@ define:
     iny
     lda txtptr+1
     sta (limit),y
-    iny
-    lda pc
-    sta (limit),y
-    iny
-    lda pc+1
-    sta (limit),y
-    lda slot
-    sta limit
-.ifdef NATIVE
-    stx limit+1                 ; STEPDESC returned the high byte in X
-.else
-    lda slot+1
-    sta limit+1
-.endif
     ldy len
+    pla
+    tax
+    jsr advance
+    cpx #':'
+    beq :+
+    jsr number
+    ; Bias the base by ':' so X still selects PC for a plain label.
+    ldx #<(value-pc+':')
+:   ldy #2
+    lda <(pc-':'),x
+    sta (limit),y
+    iny
+    lda <(pc+1-':'),x
+    sta (limit),y
     rts
 
 .ifdef NATIVE
@@ -721,24 +723,24 @@ bump_slot:
 
 lookup:
 .ifdef NATIVE
-    lda strend
-    ldx strend+1
+    lda limit
+    ldx limit+1
     jsr setdesc
 @slot:
-    cpx limit+1
+    cpx fretop+1
     bne @test
-    cmp limit
+    cmp fretop
 .else
-    lda strend
+    lda limit
     sta slot
-    lda strend+1
+    lda limit+1
     sta slot+1
 @slot:
     lda slot
-    cmp limit
+    cmp fretop
     bne @test
     lda slot+1
-    cmp limit+1
+    cmp fretop+1
 .endif
     beq @missing
 @test:
@@ -755,8 +757,10 @@ lookup:
     sta nameptr+1
     ldy len
     read_byte nameptr
-    cmp #':'
-    bne @skip
+    ; Both ':' and '=' sort below 'A'. Reject a prefix of a longer name;
+    ; the full compare below rejects a name longer than the stored one.
+    cmp #'A'
+    bcs @skip
 @compare:
     dey
 .ifdef CART
@@ -785,12 +789,10 @@ lookup:
     rts
 
 .ifdef NATIVE
-    .segment "ADDRESS"
-bad_tail = bad_address
-.else
+    .segment "KEYWORD"
+.endif
 bad_tail:
     jmp snerr
-.endif
 
 ; Bit 7 marks the last character of a keyword. The input may be under ROML.
 .ifdef NATIVE

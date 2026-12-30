@@ -26,9 +26,17 @@ rows.update(
 if __name__ == "__main__":
     assert len(rows) == 56 and len({v for r in rows.values() for v in r.values()}) == 151
     # Single-byte instructions and branches need no row pointer.
-    implied = sorted(n for n, r in rows.items() if set(r) == {"s"})
+    # The order lets the decoder reuse the packed implied mnemonics instead
+    # of storing a separate 23-byte table of mode offsets. Check the mapping
+    # below against the independently generated lists of official modes.
+    implied = ("PHP DEX TAX SEC CLV CLI TSX RTS PHA SEI TXS CLC TXA "
+               "PLP PLA TYA DEY TAY CLD SED INX NOP BRK RTI INY").split()
     branches = sorted(n for n, r in rows.items() if set(r) == {"r"})
-    names = implied + branches + sorted(rows.keys() - set(implied + branches))
+    general = ("ORA AND EOR JMP DEC CPX ADC ASL LDA CMP ROL STY "
+               "SBC CPY STA JSR BIT STX LDX LSR INC ROR LDY").split()
+    names = implied + branches + general
+    assert set(names) == rows.keys() and len(names) == 56
+    assert all(set(rows[n]) == {"s"} for n in implied)
     print("first_branch =", len(implied))
     print("first_general =", len(implied + branches))
     modes = "srizxwyp---aXYj"
@@ -68,10 +76,13 @@ if __name__ == "__main__":
     print("mnemonics =", len(names))
     # A..Z map to 1..26. Three letters fit in 15 bits.
     packed = [sum((ord(c)-64) << (1+5*i) for i, c in enumerate(n)) for n in names]
+    for i, offset in enumerate(offsets):
+        x = i + len(implied) + len(branches)
+        assert ((x ^ (packed[i] >> 8)) & 31) == offset + 3, (names[x], offset)
     for label, data in [("letter0", [p & 255 for p in packed]),
                         ("letter1", [p >> 8 for p in packed]),
-                        ("bases", bases), ("offsets", offsets),
+                        ("bases", bases),
                         ("patterns", table)]:
         print(f'.ifdef NATIVE\n    .segment "OP_{label}"\n.endif')
         print(label + ": .byte " + ",".join(map(str, data)))
-    print("row_index = offsets - first_general")
+    print("row_index = letter1 - first_general")

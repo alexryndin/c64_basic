@@ -127,4 +127,4 @@ rnd jsr sign
     sta facmoh
     lda $dc09
     sta faclo
-    jmp strnex
+rndsample jmp strnex

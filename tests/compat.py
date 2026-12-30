@@ -12,6 +12,9 @@ cases = [
     '10 A=LOG(2):B=EXP(.72):C=SIN(1):D=COS(2):E=TAN(3):F=ATN(4)\n'
     '20 PRINT A;B;C;D;E;F\nRUN\n',
     '10 A=RND(-9):B=RND(1):C=RND(1)\n20 PRINT A;B;C;RND(0+1)\nRUN\n',
+    # 5tookitoptimized.bas calls QSETNR directly from its shape painter.
+    # Enter the same address on both machines and observe the next number.
+    'A=RND(-1):SYS57534:PRINT RND(1)\n',
     'PRINT 1E-25;1E25;-.3;(.1+.2)-.3;1/3;5/7;ABS(-1);SGN(-1)\n',
     '10 FOR I=-25 TO 25:S=S+I/7:T=T+I*I:U=U+SIN(I):NEXT\n'
     '20 PRINT S;T;U\nRUN\n',

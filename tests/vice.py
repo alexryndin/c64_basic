@@ -40,7 +40,7 @@ def symbol(name, label):
 def cia_sample(rom):
     # Only RND(0) jumps to STRNEX after reading the CIA. RND(1) and RND(-N)
     # fall through to the same label with the result of a calculation.
-    address = symbol(rom, "qsetnr") - 3
+    address = symbol(rom, "rndsample") if rom else symbol("", "qsetnr") - 3
     offset = address - 0xe000
     kernal = Path("build", rom, "kernal.bin").read_bytes()
     assert kernal[offset:offset+3] == b"\x4c" + symbol(rom, "strnex").to_bytes(2, "little")

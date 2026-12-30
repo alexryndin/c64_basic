@@ -141,6 +141,24 @@ def arithmetic():
     print(f"{2 * len(pairs)} AND/OR comparisons OK")
 
 
+def random_entry():
+    """The shape painter in 5tookitoptimized.bas uses JSR $E0BE instead of RND."""
+    stock, native = Machine(""), Machine("native")
+    rng = Random(6510)
+    for i in range(4096):
+        seed = bytes([rng.randrange(120, 129)]) + rng.randbytes(4)
+        states = []
+        for machine in (stock, native):
+            m = machine.memory
+            m[0x8b:0x90] = seed
+            machine.cpu.p = 0x30 | (i & 1)
+            machine.cpu.a = m[0x70] = i & 255
+            assert machine.call(0xe0be) is None, (i, seed.hex())
+            states.append((m[0x8b:0x90], m[0x61:0x67], m[0x70]))
+        assert states[0] == states[1], (i, seed.hex(), states)
+    print("QSETNR at $E0BE: 4096 seeds, FAC and guard bytes match BASIC V2")
+
+
 def relations():
     """DOREL shares the numeric and string result flags for all six operators."""
     stock, native = Machine(""), Machine("native")
@@ -492,6 +510,7 @@ def literal_val():
 
 if __name__ == "__main__":
     external_fac()
+    random_entry()
     arithmetic()
     relations()
     tokenizer()

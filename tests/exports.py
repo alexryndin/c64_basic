@@ -1,4 +1,4 @@
-"""Pass assembler addresses to BASIC variables with ! @NAME in VICE."""
+"""Export selected assembler labels to numeric BASIC variables in VICE."""
 from pathlib import Path
 import subprocess
 import sys
@@ -6,23 +6,25 @@ import tempfile
 
 from vice import run
 
-# DD exists before the block; the assembler creates AA and EE.
-program = '''5 DIM A$(80),B%(150):A$(80)="HE"+"LLO":B%(150)=2345:DD=-5
-6 FOR I=1 TO 2:GOSUB 100:NEXT:END
+# DD exists before the block. The assembler creates AA and EE while
+# preserving the arrays that share their names and both return addresses.
+program = '''5 DIM AA$(80),EE%(150):AA$(80)="HE"+"LLO":EE%(150)=2345:DD=-5
+6 FOR I=1 TO 2:GOSUB 90:NEXT:END
+90 GOSUB 100:RETURN
 100 !ORG $C000
-110 ! @AA
+110 ! INCREMENT:AA
 120 ! I:
 130 ! CLC
 140 ! ADC #ONE
 150 ! RTS
-160 ! @DD
+160 ! DOUBLE:DD
 170 ! ASL
 180 ! RTS
-190 ! @EE
+190 ! FINISH:EE
 195 ! ONE=1
 200 !END
 210 PRINT AA;DD;EE;EE-AA
-220 POKE 780,21:SYS DD:PRINT PEEK(780);A$(80);B%(150);I
+220 POKE 780,21:SYS DD:PRINT PEEK(780);AA$(80);EE%(150);I
 230 POKE 780,20:SYS AA:PRINT PEEK(780):RETURN
 '''
 
@@ -43,40 +45,58 @@ def check_exports(extension):
             assert ram[0xc000:0xc006+added] == bytes.fromhex("18 69 01 60" + " ea"*added + " 0a 60")
     print(f"{extension}: two SYS, forward constant, arrays, local I, FOR, GOSUB, edit and RUN OK")
 
-    block = "10 !ORG $C000\n20 ! @AA\n" + "".join(f'{n} ! TEXT "' + "A"*64 + '"\n' for n in range(30, 35))
-    assemble(block + "40 ! @DD\n50 ! LDA #42\n60 ! RTS\n70 ! @EE\n80 !END\n"
+    block = "10 !ORG $C000\n20 ! BASE:AA\n" + "".join(f'{n} ! TEXT "' + "A"*64 + '"\n' for n in range(30, 35))
+    assemble(block + "40 ! ENTRY:DD\n50 ! LDA #42\n60 ! RTS\n70 ! FINISH:EE\n80 !END\n"
                     "90 SYS DD:PRINT DD;EE-AA;PEEK(780)\nRUN\n", "RUN 49472 323 42 READY.")
-    assemble("10 !ORG $CFFF\n20 ! RTS\n30 ! @E\n40 !END\n50 PRINT E\nRUN\n", "RUN 53248 READY.")
-    assemble("10 !ORG $C100\n20 ! @ABCD\n30 ! RTS\n40 !END\n50 PRINT AB\nRUN\n", "RUN 49408 READY.")
-    print(f"{extension}: 323-byte block, end at $D000, BASIC name alias OK")
+    assemble("10 !ORG $CFFF\n20 ! RTS\n30 ! LAST:E\n40 !END\n50 PRINT E\nRUN\n", "RUN 53248 READY.")
+    # Empty blocks can still name any 16-bit address, including zero.
+    for value in (0, 1, 255, 256, 32767, 32768, 65535):
+        assemble(f"10 !ORG ${value:04X}\n20 ! ENTRY:ABCD\n30 !END\n40 PRINT AB\nRUN\n",
+                 f"RUN {value} READY.")
+    print(f"{extension}: 323-byte block, end at $D000, unsigned addresses and BASIC alias OK")
 
     # Only plain numeric names: no system variables, strings, integers or arrays.
     for target in ("TI", "ST", "TI$", "A$", "A%", "A(2)", "A,$", "(A)", "AA+1", "A A", "1", "A1",
-                   "", "@", ";X", "A:"):
-        assemble(f"10 !ORG $C000\n20 ! @{target}\n30 ! RTS\n40 !END\nRUN\n", "SYNTAX ERROR IN 20")
+                   "@", "A:", "A=1", "STATUS", "TIME"):
+        assemble(f"10 !ORG $C000\n20 ! ENTRY:{target}\n30 ! RTS\n40 !END\nRUN\n", "SYNTAX ERROR IN 20")
+    for line in ("ONE=1:D", "ONE :D", "@D", ":D"):
+        assemble(f"10 !ORG $C000\n20 ! {line}\n30 !END\nRUN\n", "SYNTAX ERROR IN 20")
+    for line in ("ENTRY:", "ENTRY:B", "ENTRY=1"):
+        assemble(f"10 !ORG $C000\n20 ! ENTRY:A\n30 ! {line}\n40 !END\nRUN\n", "SYNTAX ERROR IN 30")
+    # A bad suffix stops pass one before any assignments or emission.
+    # PTRGET rejects reserved names on pass two, after earlier exports.
+    for target, address, byte in (("A(2)", 0, 42), ("TI", 49152, 0xea), ("ST", 49152, 0xea)):
+        ram = assemble("5 POKE49152,42\n10 !ORG $C000\n15 ! FIRST:D\n20 ! NOP\n"
+                       f"30 ! ENTRY:{target}\n40 !END\nRUN\nPRINT D\n",
+                       f"?SYNTAX ERROR IN 30 READY. PRINT D {address} READY.")
+        assert ram[0xc000] == byte
 
-    # A new variable needs seven bytes next to the symbol table.
+    # A new variable needs seven bytes next to the four-byte label.
+    # At seven bytes, PTRGET collects strings. Stop before a lookup
+    # could read an overwritten entry or follow the changed FRETOP.
     for free in (3, 4, 7, 8, 10, 11, 12):
-        text = (f"5 POKE51,PEEK(49)+{free}:POKE52,PEEK(50)\n10 !ORG $C000\n20 ! @D\n30 ! LDA #42\n"
-                "40 ! RTS\n50 !END\n60 PRINT D:SYS D:PRINT PEEK(780)\nRUN\n")
-        assemble(text, "RUN 49152 42 READY." if free >= 7 else "OUT OF MEMORY ERROR IN 20")
-    # Creating the variable may collect strings and move FRETOP: the fixed
-    # table boundary must still end the search for an unknown name.
-    assemble("5 POKE51,PEEK(49)+7:POKE52,PEEK(50)\n10 !ORG $C000\n20 ! @D\n30 ! LDA UNKNOWN\n"
-             "40 ! RTS\n50 !END\nRUN\n", "SYNTAX ERROR IN 30")
-    assemble("5 D=1:POKE51,PEEK(49):POKE52,PEEK(50)\n10 !ORG $C000\n20 ! @D\n30 ! LDA #42\n"
-             "40 ! RTS\n50 !END\n60 PRINT D:SYS D:PRINT PEEK(780)\nRUN\n", "RUN 49152 42 READY.")
-    for free in (8, 10, 11, 12):
-        text = (f"5 POKE51,PEEK(49)+{free}:POKE52,PEEK(50)\n10 !ORG $C000\n15 ! ENTRY:\n20 ! @D\n"
-                "30 ! LDA #42\n40 ! RTS\n50 !END\n60 PRINT D:SYS D:PRINT PEEK(780)\nRUN\n")
+        text = (f"5 POKE51,PEEK(49)+{free}:POKE52,PEEK(50)\n10 !ORG $C000\n20 ! ENTRY:D\n"
+                "30 ! LDA #42\n40 ! RTS\n45 ! JMP ENTRY\n50 !END\n60 PRINT D:SYS D:PRINT PEEK(780)\nRUN\n")
         assemble(text, "RUN 49152 42 READY." if free >= 11 else "OUT OF MEMORY ERROR IN 20")
-    # An exported name is a variable, not a symbol: it cannot be an operand.
-    assemble("10 !ORG $C000\n20 ! @D\n30 ! JMP D\n40 !END\nRUN\n", "SYNTAX ERROR IN 30")
-    assemble("10 !ORG $C000\n20 ! LDA COLOR\n30 ! STA $D020\n40 ! RTS\n50 ! COLOR:\n"
-             "55 ! @C ; BYTE ADDRESS\n60 ! TEXT 0\n70 !END\n"
+    assemble("5 D=1:POKE51,PEEK(49)+4:POKE52,PEEK(50)\n10 !ORG $C000\n20 ! ENTRY:D\n"
+             "30 ! RTS\n40 !END\n50 PRINT D\nRUN\n", "RUN 49152 READY.")
+    # Force collection with a live string, a discarded one and an array
+    # that must move. The error leaves all the BASIC data usable.
+    ram = assemble('1 DIM B%(129):B%(129)=3251:A$="HE"+"LLO"\n2 C$="LO"+"ST":C$=""\n'
+                   "5 POKE51,PEEK(49)+7:POKE52,PEEK(50)\n10 !ORG $C000\n20 ! ENTRY:D\n"
+                   "30 ! JMP ENTRY\n40 !END\nRUN\nPRINT A$;B%(129);D\n",
+                   "?OUT OF MEMORY ERROR IN 20 READY. PRINT A$;B%(129);D HELLO 3251 0 READY.")
+    assert int.from_bytes(ram[51:53], "little") == int.from_bytes(ram[55:57], "little") - 5
+
+    # The full label is an operand, the suffix is a separate BASIC name.
+    assemble("10 !ORG $C000\n20 ! ENTRY:D\n30 ! JMP D\n40 !END\nRUN\n", "SYNTAX ERROR IN 30")
+    assemble("10 !ORG $C000\n20 ! LDA COLOR\n30 ! STA $D020\n40 ! RTS\n"
+             "50 ! COLOR:C ; BYTE ADDRESS\n60 ! TEXT 0\n70 !END\n"
              "80 POKE C,2:SYS 49152:PRINT C;PEEK(53280)AND15\nRUN\n", "RUN 49159 2 READY.")
-    assemble("10 !ORG $C000\n20 ! JMP LAST\n30 ! @D\n40 ! NOP\n50 ! @D\n60 ! LAST:\n"
-             "70 ! LDA #42\n80 ! RTS\n90 !END\n100 SYS D:PRINT D;PEEK(780)\nRUN\n", "RUN 49156 42 READY.")
+    ram = assemble("10 !ORG $C000\n20 ! JMP EXPORT\n30 ! EXAMPLE:D\n40 ! NOP\n50 ! EXPORT:D\n"
+                   "60 ! LDA #42\n70 ! RTS\n80 ! TEXT EXPORT-EXAMPLE\n90 !END\n"
+                   "100 SYS D:PRINT D;PEEK(780)\nRUN\n", "RUN 49156 42 READY.")
+    assert ram[0xc000:0xc008] == bytes.fromhex("4c 04 c0 ea a9 2a 60 01")
     print(f"{extension}: invalid targets, ST/TI, existing and new variables under memory pressure OK")
 
     with tempfile.TemporaryDirectory(dir="build") as folder:
@@ -89,10 +109,12 @@ def check_exports(extension):
         assert saved[0x801:stop] == loaded[0x801:stop]
     print(f"{extension}: SAVE / LOAD OK")
 
-    # The demo example: both addresses follow an inserted instruction.
+    # Reassemble after inserting an instruction or five lines of data.
     example = Path("examples/export.bas").read_text()
-    assemble(example + "RUN\n", "RUN 49152 49156 42 READY.")
-    assemble("45 ! NOP\n" + example + "RUN\n", "RUN 49152 49157 42 READY.")
+    padding = "".join(f'{n} ! TEXT "' + "A"*64 + '"\n' for n in range(51, 56))
+    for edit, added in (("", 0), ("45 ! NOP\n", 1), (padding, 320)):
+        assemble(example + "RUN\n" + edit + "RUN\nPRINT A;D;E\n",
+                 f"RUN {6+added} 42 READY. PRINT A;D;E 49152 {49156+added} {49158+added} READY.")
     print(f"{extension}: export example OK")
 
 

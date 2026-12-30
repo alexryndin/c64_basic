@@ -366,7 +366,7 @@ TAIL_SLOT = "$tail"
 FILE_SLOT = "$files"
 slots = {
     FILE_SLOT: ["negfac", 2],
-    "bltu": ["convert", "ENCODE"],
+    "bltu": ["convert", "ENCODE", 1],
     "list": ["copychar"],
     "for": ["setend"],
     "ngone": ["rmulc", "restor"],
@@ -383,11 +383,11 @@ slots = {
     "flpint": ["shiftr", "ROOM", 1],
     "isary": ["exignt", 1],
     "fre": ["bvtrs"],
-    "frestr": ["pi2", "OPERAND"],
+    "frestr": ["ADDRESS"],
     "gtbytc": ["fingo"],
     "fsub": ["getdest"],
     "fadd": ["inputchan"],
-    "log": ["ASM", 3],
+    "log": ["iscomma", "ASM", 1],
     "conupk": [3],
     "fdiv": ["swapinput", 1],
     "movfm": ["mov3f", "tryagn", "sqr20"],
@@ -395,22 +395,21 @@ slots = {
     "int": ["logcn2"],
     "finlog": [4],
     "inprt": ["log2"],
-    "sqr": ["ADDRESS"],
+    "sqr": ["OPERAND"],
     "fpwrt1": ["sqr05"],
     "rnd": ["number_error"],
     "cos": ["fndfor", 1],
     "tantail": ["incfac", "tanpro"],
     "atn": ["fmaptr"],
-    "panic": ["iscomma"],
+    "panic": ["pi2", 1],
     TAIL_SLOT: ["cat", "raddc", "OP_letter0"],
 }
-# A block that only works in one slot: ERRDIR reaches the RTS inside the
+# Blocks that only work in one slot: ERRDIR reaches the RTS inside the
 # vector table with a relative branch; RESTOR left of NGONE keeps NEWSTT's
 # branch to ENDCON in range while the room in front of NGONE is filled.
 # MOV3F ends in a short branch to MOVTEMP behind MOVFM, so it has to share
 # the ca65 segment with it: no assembler segment may follow it in the slot.
 FIXED = {"bvtrs": "fre", "restor": "ngone", "mov3f": "movfm"}
-NO_SEGMENT = "movfm"
 # The stock entry point that a slot's room is measured to, when the native
 # routine in front of it has another length than in V2.
 # The TI$ parser is entered by the BASIC-BOSS runtime at $A9E3, behind
@@ -659,7 +658,9 @@ def branch_limits(labels, branches):
                 room.append(127 - (dest - where - 2))
             elif dest < at <= where:
                 room.append(128 + (dest - where - 2))
-        limits[slot] = not room, min(room, default=8192)
+        # The trial parks MOV3F away from its BNE target, so the loop
+        # above cannot see that branch across the MOVFM insertion point.
+        limits[slot] = not room and slot != FIXED["mov3f"], min(room, default=8192)
     return limits
 
 
@@ -792,7 +793,7 @@ def pack():
     for item, length in items.items():
         for slot, cap in place.items():
             if cap >= length and (item not in FIXED or FIXED[item] == slot) \
-                    and (item not in SEGMENTS or (limits[slot][0] and slot != NO_SEGMENT)) \
+                    and (item not in SEGMENTS or limits[slot][0]) \
                     and (item not in reach_ or slot in reach_[item]):
                 x[item, slot] = model.NewBoolVar(f"{item}_{slot}")
     for slot, cap in place.items():

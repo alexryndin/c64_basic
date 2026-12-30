@@ -236,6 +236,15 @@ LIST
     ram, screen = execute('10 !ORG $CFFF\n20 ! TEXT "AB"\n30 !END\nPOKE53247,42\nRUN\n')
     assert "ILLEGAL QUANTITY ERROR IN 20" in " ".join(screen.split()), screen
     assert ram[0xcfff] == 42, "a first-pass overflow wrote a partial string"
+    # Bit 7 terminates a keyword only in the ROM table. In the source,
+    # $cf and $c5 must not turn truncated directives into ORG and TEXT.
+    for line, source in (
+        (10, '10 !O $C000\n20 !RTS\n30 !END\nPOKE2054,207\n'),
+        (20, '10 !ORG $C000\n20 !TE"AB"\n30 !END\nPOKEPEEK(2049)+256*PEEK(2050)+6,197\n'),
+    ):
+        ram, screen = execute(source + "POKE49152,42\nRUN\n")
+        assert f"SYNTAX ERROR IN {line}" in " ".join(screen.split()), screen
+        assert ram[0xc000] == 42
     print(f"{extension}: TEXT, raw PETSCII, branches, LIST and ROM bounds OK")
 
 
@@ -555,7 +564,7 @@ def check_disk(export=False, extension="cart"):
             check_hello(after, screen)
         if export:
             for name, result in (("CONSTANTS", "A"), ("JUMPS", "49162 49164 6 42"),
-                                 ("EXPORT", "49152 49156 42")):
+                                 ("EXPORT", "6 42")):
                 source = Path(f"examples/{name.lower()}.bas").read_text()
                 before, screen = run(source + f'SAVE"{name}",8\n', disk=disk, extension="native")
                 assert "ERROR" not in screen, screen

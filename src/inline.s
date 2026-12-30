@@ -16,7 +16,6 @@ value   = $24
 nameptr = $26
 ; Temporary BASIC expression registers, only live inside !ORG ... !END.
 limit   = $50
-ceiling = $14                   ; FRETOP may change when PTRGET collects strings
 pass    = $0b
 op      = $5d
 mode    = $5e
@@ -114,7 +113,6 @@ assemble:
 @save:
     lda fretop,x
     sta limit,x
-    sta ceiling,x
     lda txtptr,x
 .ifdef NATIVE
     sta strng2,x
@@ -165,15 +163,14 @@ next:
     bne bad_line
     jsr chrget
 .endif
-    cmp #'@'
+    cmp #'A'
     bcc next                    ; FINISH accepts only NUL or a comment here
-    beq :+
     jsr identifier
     cmp #'='
     beq :+
     cmp #':'
     bne instruction
-:   jsr define                  ; PUBLISH returns to NEXT through this call
+:   jsr define
     jmp next
 
 ; A quoted field copies PETSCII literally. All other fields use the same
@@ -239,7 +236,6 @@ finish:
     beq finishdone
     cmp #';'
     bne bad_line
-skipline:
 .ifdef NATIVE
     jmp rem
 .else
@@ -272,16 +268,15 @@ found:
     ; EMIT leaves carry clear. Subtract the remaining byte via borrow.
     lda value
     sbc pc
-    sta value
+    tay                         ; keep the displacement through the range check
     ldx pass
-    beq @last                     ; pass one: A still holds the low byte
+    beq @last                   ; pass one: A still holds the low byte
     lda value+1
     sbc pc+1
-    ldx value
-    cpx #128
+    cpy #128                    ; add the sign bit to the high byte
     adc #0
     bne bad_range
-    txa                           ; A = low byte
+    tya
 @last:
     jsr emit
 @done:
@@ -495,14 +490,9 @@ reference:
     ldx #11                     ; names always use absolute direct addressing
     jmp past_token
 
-; Validate the full target, including the line ending, before allowing
-; PTRGET to allocate a BASIC variable. No assembler symbol is needed.
-publish:
-    jsr chrget
-    ldx pass
-    beq reference
+; Pass one checked the spelling and the line ending. PTRGET rejects
+; TI and ST here. A new scalar can move arrays: check the table again.
 .ifdef NATIVE
-    jmp save_pc
     .segment "EXPORT"
 .endif
 save_pc:
@@ -704,17 +694,11 @@ bad_address:
     jmp snerr
 .endif
 define:
-    cmp #'@'
-.ifdef NATIVE
-    beq publish
-.else
-    jeq publish
-.endif
-    ; The first pass validates the entire definition, including its tail.
+    ; Only pass one allocates an entry. Both paths arrive at @again
+    ; with A = delimiter and Y = length of the name before it.
     ldx pass
-    beq :+
-    jmp skipline
-:   pha                         ; ':' for a label, '=' for a constant
+    bne @again
+    pha                         ; ':' for a label, '=' for a constant
     jsr lookup
 .ifdef NATIVE
     bcs bad_address
@@ -736,20 +720,34 @@ define:
     jsr @pair
     ldy len
     pla
+@again:
     tax
     jsr advance
     cpx #':'
-    beq :+
+    bne @constant
+    cmp #'A'
+    bcc @store                  ; FINISH checks for EOL or comment
+    ldx pass
+    jne save_pc
+    jsr reference               ; on pass one this only scans the name
+    ldx #':'                    ; @pair must still store the label's PC
+    bne @store
+@constant:
     jsr number
     ; Bias the base by ':' so X still selects PC for a plain label.
     ldx #<(value-pc+':')
-:   ldy #2
+@store:
+    ldy pass
+    bne @done                   ; pass two never changes the table
+    iny
+    iny
 @pair:
     lda <(pc-':'),x
     sta (limit),y
     iny
     lda <(pc+1-':'),x
     sta (limit),y
+@done:
     rts
 .ifdef NATIVE
     .segment "ROOM"
@@ -776,14 +774,17 @@ bump_slot:
 .endif
 
 lookup:
+    ; A scalar is created only after its label has reserved four bytes.
+    ; If PTRGET reaches FRETOP (and collects strings), STREND necessarily
+    ; exceeds LIMIT. ROOM stops the pass before any further table lookup.
 .ifdef NATIVE
     lda limit
     ldx limit+1
     jsr setdesc
 @slot:
-    cmp ceiling
+    cmp fretop
     txa
-    sbc ceiling+1
+    sbc fretop+1
     bcs @missing
 .else
     lda limit
@@ -792,10 +793,10 @@ lookup:
     sta slot+1
 @slot:
     lda slot
-    cmp ceiling
+    cmp fretop
     bne @test
     lda slot+1
-    cmp ceiling+1
+    cmp fretop+1
     beq @missing
 .endif
 @test:
@@ -853,8 +854,7 @@ bad_tail:
 .endif
 
 ; Bit 7 marks the last character of a keyword. The input may be under ROML.
-; The tokenizer copies assembler lines verbatim, so no token byte
-; reaches KEYWORD and a token cannot stand in for a letter.
+; Reject high PETSCII before ASL can mistake it for a row terminator.
 .ifdef NATIVE
     .pushseg
     .segment "KEYS"
@@ -872,6 +872,7 @@ keyword:
     ldy #0
 @compare:
     read_byte txtptr
+    bmi bad_tail
     eor keys,x
     asl
     bne bad_tail

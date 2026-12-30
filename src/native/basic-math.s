@@ -4,8 +4,8 @@
 ; before rotating at most seven bits. BITS is $ff for negative QINT
 ; (reset by QISHFT), zero for addition and the multiplication shortcut.
 ;@ fadd5 fadd
-; Keep the sign of the original FAC: the subtraction below always
-; subtracts ARG from FAC, regardless of which mantissa was shifted.
+; Shift the smaller mantissa. Like signs keep the original FAC sign;
+; unlike signs use ARG - FAC below, regardless of which operand shifted.
 ;@ faddc fadd4
 faddc tay
     beq zerrts
@@ -60,18 +60,18 @@ qintrt rts
 ;@ fadd4 fadflt
 fadd4 bit arisgn
     bpl fadd2
-    ; A is the shifted guard byte (zero on equal exponents). If FAC
-    ; shifted, its guard is A and ARG has no guard. Otherwise subtract
-    ; A from the original FAC guard. Propagate the borrow through all
-    ; four bytes. FADFLT already corrects a negative result.
+    ; A is the shifted guard byte (zero on equal exponents). Subtract
+    ; the guards first and propagate the borrow through all four bytes.
+    ; FADFLT corrects the sign and magnitude if the result is negative.
     ldy argsgn
     sty facsgn
+    .assert fac < argexp, error, "CPX must clear carry for shifted FAC"
     cpx #argexp
     bcs :+
-    eor #$ff
+    eor #$ff                    ; shifted FAC: 0 - A, with carry out
     adc #1
-    .byte $2c
-:   sbc oldov
+    .byte $2c                   ; skip SBC without disturbing carry
+:   sbc oldov                   ; shifted ARG or equal: A - original guard
     sta facov
     ldx #3
 :   lda argho,x

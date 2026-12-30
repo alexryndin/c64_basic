@@ -74,6 +74,11 @@ read_name:
     lda #4
     sta control
     lda (nameptr),y
+    jmp back
+getvar:
+    lda #4
+    sta control
+    jsr ptrget
 back:
     php
     pha

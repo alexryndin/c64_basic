@@ -60,7 +60,7 @@ readint ldx #facmoh-linnum
 ; DECDIGIT exits with carry set in both cases. PARSE_HEX returns with
 ; carry set by the comparison with the closing bracket.
 float16 lda facmo
-    sta facho
+float_hi sta facho
     ldx #$90
     jmp floatc
 

@@ -43,10 +43,10 @@ arystr cmp arypnt
     bne nextstr
     cpx arypnt+1
     bne nextstr
-arrays cpx strend+1
-    bne array
-    cmp strend
-    beq grbpas
+arrays cmp strend
+    txa
+    sbc strend+1
+    bcs grbpas
 array ldy #2
     clc
     lda (index),y
@@ -128,11 +128,6 @@ setdesc sta index
     stx index+1
     ldy #0
     rts
-
-; Only the assembler needs a four-byte stride. Keep the extra branch
-; off the path taken for every string descriptor during FRE(0).
-stepslot lda #4                 ; source pointer and PC
-    bne stepdesc
 
 ; CAT allocates its result before copying either operand. FRETMP returns
 ; the bytes even when a temporary isn't on top yet. After the right

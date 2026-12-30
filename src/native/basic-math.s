@@ -4,7 +4,24 @@
 ; before rotating at most seven bits. BITS is $ff for negative QINT
 ; (reset by QISHFT), zero for addition and the multiplication shortcut.
 ;@ fadd5 fadd
-;@ fadd1 fadd4
+; Keep the sign of the original FAC: the subtraction below always
+; subtracts ARG from FAC, regardless of which mantissa was shifted.
+;@ faddc fadd4
+faddc tay
+    beq zerrts
+    sec
+    sbc facexp
+    beq fadd4
+    bcc fadda
+    sty facexp
+    eor #$ff
+    adc #0
+    ldy #0
+    sty oldov
+    ldx #fac
+    bne fadd1
+fadda ldy #0
+    sty facov
 fadd1 jsr shiftr
 ;@ mulshf fone
 shiftr cmp #$f9
@@ -43,22 +60,28 @@ qintrt rts
 ;@ fadd4 fadflt
 fadd4 bit arisgn
     bpl fadd2
-    ; FAC and ARG differ only in bit 3. Use the other register as
-    ; minuend, without changing carry from the guard-byte subtraction.
-    sec
+    ; A is the shifted guard byte (zero on equal exponents). If FAC
+    ; shifted, its guard is A and ARG has no guard. Otherwise subtract
+    ; A from the original FAC guard. Propagate the borrow through all
+    ; four bytes. FADFLT already corrects a negative result.
+    ldy argsgn
+    sty facsgn
+    cpx #argexp
+    bcs :+
     eor #$ff
-    adc oldov
+    adc #1
+    .byte $2c
+:   sbc oldov
     sta facov
-    txa
-    eor #8
-    tay
-    .assert argexp-fac = 8, error, "FAC/ARG spacing"
-    .repeat 4, i
-        lda 4-i,y
-        sbc 4-i,x
-        sta faclo-i
-    .endrepeat
+    ldx #3
+:   lda argho,x
+    sbc facho,x
+    sta facho,x
+    dex
+    bpl :-
 ;@ normal fadd2
+; NORMAL runs on every NEXT and arithmetic result. Keep the byte shift
+; unrolled: a loop here costs about 3% on workloads with zero results.
 normal ldy #0
     tya
     clc

@@ -214,6 +214,7 @@ def basic(text):
         ("tax|lda #$ff|sta bits|jsr negfch|txa", "tay|lda #$ff|sta bits|jsr negfch|tya"),
         ("sta facsgn|eor argsgn|sta arisgn|lda facexp|jmp faddt",
          "sta facsgn|addsign jsr signs|jmp faddt"),
+        # SIGNS starts with EOR: FINLOG passes A = FACSGN.
         ("lda argsgn|eor facsgn|sta arisgn|ldx facexp|jmp faddt",
          "lda facsgn|jmp addsign"),
         ("jsr int|lda #0|sta arisgn|jsr fsubt", "jsr int|jsr fsubt"),
@@ -334,7 +335,7 @@ BLOCKS = {
     "setend": ("setend", "fndlin"), "shiftr": ("shiftr", "fone"), "swapinput": ("swapinput", "read"),
     "sqr05": ("sqr05", "sqr20"), "logcn2": ("logcn2", "sqr05"),
     "conversions": ("conversions", "checkseg"), "accum16": ("accum16", "readint"),
-    "readint": ("readint", "let"),
+    "readint": ("readint", "float16"), "convert": ("float16", "let"),
     "fingo": ("fingo", "orop"),
     "number_error": ("number_error", "dv0err"),
     "bvtrs": ("bvtrs", "conversions"), "backchar": ("backzero", "frmevl"),
@@ -352,7 +353,7 @@ BLOCKS = {
 
 # Segments of the inline assembler (src/inline.s), placed like blocks.
 SEGMENTS = {"ENCODE", "LOOKUP", "ADDRESS", "ASM", "OPERAND", "NUMBER",
-            "OP_letter0", "KEYWORD"}
+            "OP_letter0", "ROOM", "EXPORT"}
 
 # The plan: blocks, reservations and assembler segments in front of stock
 # entry points, so that every routine lands on its V2 address. An integer
@@ -364,49 +365,52 @@ SEGMENTS = {"ENCODE", "LOOKUP", "ADDRESS", "ASM", "OPERAND", "NUMBER",
 TAIL_SLOT = "$tail"
 FILE_SLOT = "$files"
 slots = {
-    FILE_SLOT: ["sqr05", "fingo", 1],
-    "bltu": ["rmulc", "ASM"],
+    FILE_SLOT: ["negfac", 2],
+    "bltu": ["convert", "ENCODE"],
     "list": ["copychar"],
-    "for": ["n32768"],
-    "ngone": ["sqr20", "restor"],
-    "let": ["LOOKUP", 1],
-    "printn": ["tanpro", 2],
+    "for": ["setend"],
+    "ngone": ["rmulc", "restor"],
+    "let": ["LOOKUP"],
+    "printn": ["n9999", "EXPORT"],
     "strout": ["n0999"],
-    "outspc": ["setend"],
+    "outspc": ["n32768"],
     "frmnum": ["NUMBER"],
-    "eval": ["inputchan"],
+    "eval": ["backchar"],
     "qdot": ["conversions"],
     "notop": ["cksma0", 1],
     "orop": ["accum16"],
-    "ptrget": ["KEYWORD"],
-    "flpint": ["shiftr", "incfac"],
-    "isary": ["weights"],
+    "ptrget": ["readint", "weights"],
+    "flpint": ["shiftr", "ROOM", 1],
+    "isary": ["exignt", 1],
     "fre": ["bvtrs"],
-    "frestr": ["OPERAND"],
-    "gtbytc": ["tryagn"],
+    "frestr": ["pi2", "OPERAND"],
+    "gtbytc": ["fingo"],
     "fsub": ["getdest"],
-    "fadd": ["backchar"],
-    "log": ["log2", "ENCODE"],
+    "fadd": ["inputchan"],
+    "log": ["ASM", 3],
     "conupk": [3],
-    "fdiv": ["fmaptr"],
-    "movfm": ["negfac", "mov3f", 1],
+    "fdiv": ["swapinput", 1],
+    "movfm": ["mov3f", "tryagn", "sqr20"],
     "qint": ["freedesc"],
     "int": ["logcn2"],
     "finlog": [4],
-    "inprt": ["pi2"],
+    "inprt": ["log2"],
     "sqr": ["ADDRESS"],
-    "fpwrt1": ["raddc"],
+    "fpwrt1": ["sqr05"],
     "rnd": ["number_error"],
     "cos": ["fndfor", 1],
-    "tantail": ["readint", "exignt"],
-    "atn": ["swapinput", 1],
+    "tantail": ["incfac", "tanpro"],
+    "atn": ["fmaptr"],
     "panic": ["iscomma"],
-    TAIL_SLOT: ["cat", "n9999", "OP_letter0"],
+    TAIL_SLOT: ["cat", "raddc", "OP_letter0"],
 }
 # A block that only works in one slot: ERRDIR reaches the RTS inside the
 # vector table with a relative branch; RESTOR left of NGONE keeps NEWSTT's
 # branch to ENDCON in range while the room in front of NGONE is filled.
-FIXED = {"bvtrs": "fre", "restor": "ngone"}
+# MOV3F ends in a short branch to MOVTEMP behind MOVFM, so it has to share
+# the ca65 segment with it: no assembler segment may follow it in the slot.
+FIXED = {"bvtrs": "fre", "restor": "ngone", "mov3f": "movfm"}
+NO_SEGMENT = "movfm"
 # The stock entry point that a slot's room is measured to, when the native
 # routine in front of it has another length than in V2.
 # The TI$ parser is entered by the BASIC-BOSS runtime at $A9E3, behind
@@ -788,7 +792,7 @@ def pack():
     for item, length in items.items():
         for slot, cap in place.items():
             if cap >= length and (item not in FIXED or FIXED[item] == slot) \
-                    and (item not in SEGMENTS or limits[slot][0]) \
+                    and (item not in SEGMENTS or (limits[slot][0] and slot != NO_SEGMENT)) \
                     and (item not in reach_ or slot in reach_[item]):
                 x[item, slot] = model.NewBoolVar(f"{item}_{slot}")
     for slot, cap in place.items():

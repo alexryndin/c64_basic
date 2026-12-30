@@ -554,7 +554,8 @@ def check_disk(export=False, extension="cart"):
             assert " ".join(screen.split()).count("RUN HELLO FROM 6510 READY.") == 2, screen
             check_hello(after, screen)
         if export:
-            for name, result in (("CONSTANTS", "A"), ("JUMPS", "49162 49164 6 42")):
+            for name, result in (("CONSTANTS", "A"), ("JUMPS", "49162 49164 6 42"),
+                                 ("EXPORT", "49152 49156 42")):
                 source = Path(f"examples/{name.lower()}.bas").read_text()
                 before, screen = run(source + f'SAVE"{name}",8\n', disk=disk, extension="native")
                 assert "ERROR" not in screen, screen

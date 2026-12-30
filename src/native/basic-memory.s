@@ -1,11 +1,10 @@
 ; A = displacement (one line or one variable), X = address of the
 ; end pointer. Move [LOWTR, end) backwards in 256-byte chunks.
 ;@ bltu getstk
-bltu sta highds
-    lda 0,x
-    sta hightr
+bltu ldy 0,x
+    sty hightr
     clc
-    adc highds
+    adc 0,x
     sta highds
     ldy 1,x
     sty hightr+1
@@ -283,6 +282,14 @@ indlop tya
     jsr chkcls
     ldx arytab
     lda arytab+1
+
+; For each array header, LOWTR cannot exceed STREND.
+;@ lopfda lopfdv
+lopfda stx lowtr
+    sta lowtr+1
+    cpx strend
+    sbc strend+1
+    bcs notfdd
 
 ; Array bounds are stored high byte first. Compare low then high
 ; with borrow, leaving Y on the low byte and X holding the subscript.

@@ -20,6 +20,7 @@ test: test-quick demo test-differential benchmark test-games test-replay test-co
 test-quick: all compact test-native
 	python3 -u tests/vice.py
 	python3 -u tests/constants.py cart ram
+	python3 -u tests/exports.py cart ram
 
 build/py65/py65-1.2.0.dist-info/METADATA: | build
 	python3 -m pip install --target build/py65 --upgrade py65==1.2.0
@@ -82,6 +83,7 @@ test-replay: native
 test-native: native
 	python3 -u tests/vice.py --native
 	python3 -u tests/constants.py native
+	python3 -u tests/exports.py native
 	python3 -u tests/compat.py
 	python3 -u tests/peripherals.py
 

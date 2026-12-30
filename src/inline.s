@@ -3,21 +3,21 @@
     .include "rom.inc"
 .endif
 .macpack longbranch
+pc      = $4b                   ; outside the BASIC allocator's scratch area
 .ifdef NATIVE
-pc      = $4e
 slot    = index
 ; The assembler accumulates into FACMOH: FACMO. BASIC hex literals reuse
 ; the same parser while LINNUM may still hold a pending POKE address.
 value   = facmoh
 .else
-pc      = $22
 slot    = $4e
 value   = $24
 .endif
 nameptr = $26
 ; Temporary BASIC expression registers, only live inside !ORG ... !END.
 limit   = $50
-pass    = $58
+ceiling = $14                   ; FRETOP may change when PTRGET collects strings
+pass    = $0b
 op      = $5d
 mode    = $5e
 base    = $5f
@@ -114,17 +114,24 @@ assemble:
 @save:
     lda fretop,x
     sta limit,x
+    sta ceiling,x
     lda txtptr,x
+.ifdef NATIVE
+    sta strng2,x
+.else
     pha                         ; restore the source pointer for pass two
+.endif
     dex
     bpl @save
     jsr assemble_pass
     inc pass
+.ifdef NATIVE
+    jsr st2txt
+.else
     pla
     sta txtptr
     pla
     sta txtptr+1
-.ifndef NATIVE
     jsr assemble_pass
     jmp newstt
 .endif
@@ -158,15 +165,15 @@ next:
     bne bad_line
     jsr chrget
 .endif
-    beq next                    ; FINISH rejects ':' (also sets Z)
-    cmp #';'
-    beq next
+    cmp #'@'
+    bcc next                    ; FINISH accepts only NUL or a comment here
+    beq :+
     jsr identifier
     cmp #'='
     beq :+
     cmp #':'
     bne instruction
-:   jsr define
+:   jsr define                  ; PUBLISH returns to NEXT through this call
     jmp next
 
 ; A quoted field copies PETSCII literally. All other fields use the same
@@ -228,7 +235,7 @@ instruction:
 
 finish:
     jsr chrgot
-    tax
+    tax                         ; CHRGOT also sets Z for ':'
     beq finishdone
     cmp #';'
     bne bad_line
@@ -267,16 +274,18 @@ found:
     sbc pc
     sta value
     ldx pass
-    beq @byte
+    beq @last                     ; pass one: A still holds the low byte
     lda value+1
     sbc pc+1
     ldx value
     cpx #128
     adc #0
     bne bad_range
-@byte:
-    jsr emitlow
-    bcc @done
+    txa                           ; A = low byte
+@last:
+    jsr emit
+@done:
+    jmp next
 @lookup:
     ; tools/opcodes.py checks all 23 indices against the mode lists.
     txa
@@ -285,10 +294,11 @@ found:
     tay
 @scan:
     lda patterns-3,y
+    pha
     and #15
     cmp mode
     beq @match
-    lda patterns-3,y
+    pla
     iny
     cmp #16
     bcs @scan
@@ -301,7 +311,8 @@ found:
     sta mode
     bne @lookup
 @match:
-    eor patterns-3,y            ; cancel the matching low nibble
+    pla
+    eor mode
     lsr
     lsr
 @valid:
@@ -314,12 +325,10 @@ found:
     bcc @short
     jsr emitlow
     lda value+1
-    jsr emit
-    bcc @done
+    bcc @last
 @short:
     jsr emitbyte
-@done:
-    jmp next
+    bcc @done
 
 @implied:
     tay
@@ -351,9 +360,6 @@ emit:
 ; A difference always uses absolute addressing in memory operands, even
 ; when both labels resolve to the same page. Its width cannot change
 ; between passes. In byte contexts check the result only once it is known.
-.ifdef NATIVE
-    .segment "ASM"
-.endif
 expression:
     jsr address
     cmp #'-'
@@ -372,7 +378,11 @@ expression:
     ldx pass
     beq @high
     sbc value+1
+.ifdef NATIVE
+    bcc bad_range
+.else
     jcc fcerr
+.endif
     tax
 @high:
     stx value+1
@@ -453,14 +463,14 @@ bad_address = bad_operand
 .endif
 address:
     cmp #'A'
-    bcs @label
+    bcs reference
     jsr number
     ldx #3
     ldy value+1
     beq :+
     ldx #11
 :   jmp chrgot
-@label:
+reference:
     jsr identifier
     lda pass                    ; unknown byte operand: defer the range check
     beq @high
@@ -484,6 +494,41 @@ address:
     ldy len
     ldx #11                     ; names always use absolute direct addressing
     jmp past_token
+
+; Validate the full target, including the line ending, before allowing
+; PTRGET to allocate a BASIC variable. No assembler symbol is needed.
+publish:
+    jsr chrget
+    ldx pass
+    beq reference
+.ifdef NATIVE
+    jmp save_pc
+    .segment "EXPORT"
+.endif
+save_pc:
+.ifdef NATIVE
+    jsr getdest
+.else
+.ifdef CART
+    jsr getvar
+.else
+    jsr ptrget
+.endif
+    sta forpnt
+    sty forpnt+1
+.endif
+    jsr room
+    lda pc
+    sta facmoh
+    lda pc+1
+.ifdef NATIVE
+    jsr float_hi
+.else
+    sta facho
+    ldx #$90
+    jsr floatc
+.endif
+    jmp movvf
 
 .ifdef NATIVE
     .segment "NUMBER"
@@ -659,12 +704,17 @@ bad_address:
     jmp snerr
 .endif
 define:
+    cmp #'@'
+.ifdef NATIVE
+    beq publish
+.else
+    jeq publish
+.endif
     ; The first pass validates the entire definition, including its tail.
     ldx pass
     beq :+
     jmp skipline
-:
-    pha                         ; ':' for a label, '=' for a constant
+:   pha                         ; ':' for a label, '=' for a constant
     jsr lookup
 .ifdef NATIVE
     bcs bad_address
@@ -678,19 +728,12 @@ define:
     sta limit
     bcs :+
     dec limit+1
-:   lda limit
-    cmp strend
-    lda limit+1
-    sbc strend+1
-    jcc omerr
+:   jsr room
 .ifndef NATIVE
     ldy #0
 .endif
-    lda txtptr
-    sta (limit),y
-    iny
-    lda txtptr+1
-    sta (limit),y
+    ldx #<(txtptr-pc+':')
+    jsr @pair
     ldy len
     pla
     tax
@@ -701,11 +744,22 @@ define:
     ; Bias the base by ':' so X still selects PC for a plain label.
     ldx #<(value-pc+':')
 :   ldy #2
+@pair:
     lda <(pc-':'),x
     sta (limit),y
     iny
     lda <(pc+1-':'),x
     sta (limit),y
+    rts
+.ifdef NATIVE
+    .segment "ROOM"
+.endif
+room:
+    lda limit
+    cmp strend
+    lda limit+1
+    sbc strend+1
+    jcc omerr
     rts
 
 .ifdef NATIVE
@@ -727,9 +781,10 @@ lookup:
     ldx limit+1
     jsr setdesc
 @slot:
-    cpx fretop+1
-    bne @test
-    cmp fretop
+    cmp ceiling
+    txa
+    sbc ceiling+1
+    bcs @missing
 .else
     lda limit
     sta slot
@@ -737,12 +792,12 @@ lookup:
     sta slot+1
 @slot:
     lda slot
-    cmp fretop
+    cmp ceiling
     bne @test
     lda slot+1
-    cmp fretop+1
-.endif
+    cmp ceiling+1
     beq @missing
+.endif
 @test:
 .ifdef NATIVE
     jsr readpair
@@ -778,7 +833,8 @@ lookup:
     rts
 @skip:
 .ifdef NATIVE
-    jsr stepslot
+    lda #4
+    jsr stepdesc
     beq @slot                   ; stepdesc returns A/X = slot, Y = 0
 .else
     jsr bump_slot
@@ -789,12 +845,16 @@ lookup:
     rts
 
 .ifdef NATIVE
-    .segment "KEYWORD"
-.endif
+    .segment "ENCODE"
+bad_tail = bad_mode
+.else
 bad_tail:
     jmp snerr
+.endif
 
 ; Bit 7 marks the last character of a keyword. The input may be under ROML.
+; The tokenizer copies assembler lines verbatim, so no token byte
+; reaches KEYWORD and a token cannot stand in for a letter.
 .ifdef NATIVE
     .pushseg
     .segment "KEYS"
@@ -812,7 +872,6 @@ keyword:
     ldy #0
 @compare:
     read_byte txtptr
-    bmi bad_tail
     eor keys,x
     asl
     bne bad_tail

@@ -40,6 +40,9 @@ cases = [
     '10 FOR I=1 TO 5:PRINT I;:NEXT\n20 PRINT "END"\n15 PRINT "TEST"\n'
     '10 PRINT "REPLACE"\n15\nLIST\nRUN\n',
     '10 OPEN 1,3:PRINT#1,"SCREEN":CLOSE 1:PRINT "OK"\nRUN\n',
+    # Llamato's clprg.bas and clraw.bas call PLSV before KERNAL LOAD.
+    '10 F$="TEST":D=8:SYS57812 F$,D,0\n'
+    '20 PRINT PEEK(183);PEEK(186);PEEK(185)\nRUN\n',
     # CLOSE moves the last file into the vacated slot, including when
     # both slots are the same. The remaining channels must still work.
     '10 OPEN1,0:OPEN2,3:OPEN3,3:OPEN4,3:CLOSE2:PRINT#4,"STILL OPEN"\n'

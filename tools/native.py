@@ -346,7 +346,8 @@ BLOCKS = {
     "freedesc": ("freedesc", "movins"),
     "weights": ("weights", "cksma0"), "iscomma": ("iscomma", "snerr"), "n0999": ("n0999", "n9999"),
     "fndfor": ("fndfor", "bltu"), "tryagn": ("tryagn", "getdest"),
-    "syscall": ("syscall", "csave"), "defaultdev": ("defaultdev", "paoc"),
+    "csys": ("csys", "syscall"), "syscall": ("syscall", "csave"),
+    "defaultdev": ("defaultdev", "paoc"),
     "sqr20": ("sqr20", "log2"),
     "incfac": ("incfac", "overr"), "tanpro": ("tan", "tantail"),
     "n9999": ("n9999", "bootconst"),
@@ -403,7 +404,10 @@ slots = {
     # 5tookitoptimized.bas calls QSETNR directly. The shorter CIA reads
     # leave nine bytes after RND(0)'s unconditional JMP to STRNEX.
     "qsetnr": ["convert"],
-    "cos": ["exignt", "fndfor"],
+    # Llamato's font loaders enter PLSV at $E1D4. Exchanging the 24-byte
+    # SYS handler and 46-byte FNDFOR restores the whole file command block.
+    "csave": ["fndfor"],
+    "cos": ["exignt", "csys"],
     "tantail": ["incfac", "tanpro"],
     "atn": ["fmaptr"],
     "panic": ["iscomma"],
@@ -450,6 +454,7 @@ PINNED = dict(
     sign=0xbc2b, sgn=0xbc39, float=0xbc3c, floatc=0xbc49, floatb=0xbc4f, abs=0xbc58,
     fcomp=0xbc5b, qint=0xbc9b, int=0xbccc, fin=0xbcf3, finlog=0xbd7e, inprt=0xbdc2, linprt=0xbdcd, fout=0xbddd,
     foutc=0xbddf, sqr=0xbf71, fpwrt=0xbf7b, negop=0xbfb4, exp=0xbfed, rnd=0xe097, qsetnr=0xe0be,
+    csave=0xe156, cverf=0xe165, cload=0xe168, copen=0xe1be, cclos=0xe1c7, plsv=0xe1d4,
     cos=0xe264, sin=0xe26b, tantail=0xe2d0, atn=0xe30e, ready=0xe386, nerror=0xe38b,
     init=0xe394, initat=0xe3a2, clrln=0xe9ff)
 

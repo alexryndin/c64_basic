@@ -53,7 +53,7 @@ if __name__ == "__main__":
             print(f"known difference, not run here: {path.stem}: {text}")
     if unmatched:
         raise SystemExit(f"No matching programs: {', '.join(sorted(unmatched))}")
-    # 50 entries, including one that exercises five compiled MOSpeed games.
-    if not scheduled or (not words and scheduled < 50):
+    # 53 entries, including one that exercises five compiled MOSpeed games.
+    if not scheduled or (not words and scheduled < 53):
         raise SystemExit(f"Only {scheduled} scenario entries selected")
     sys.exit(1 if failures else 0)

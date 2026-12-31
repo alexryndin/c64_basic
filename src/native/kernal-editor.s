@@ -1,15 +1,9 @@
 ; The screen is 40 columns wide, a logical line spans at most two rows.
-; Both callers of CHKBAK have already excluded column zero.
 ;@ chkbak dnline
-chkbak lda pntr
-    cmp #llen
-    bne dwnbye
-    dec tblx
-    rts
-chkdwn lda pntr
-    cmp #llen-1
+; Both WLOGIC (through DSPP) and cursor-right already have PNTR in Y.
+chkdwn cpy #llen-1
     beq dnline
-    cmp #maxchr-1
+    cpy #maxchr-1
     bne dwnbye
 
 ; Fold both directions of scrolling into one copy of the character,
@@ -90,15 +84,14 @@ scrlin tya
     jsr rowoffset
     sta sal
     sta eal
-    jsr setpnt
-    jsr scolor
+    jsr rowpointers
     ; Copy just the continuation bit. Source and destination are
     ; different rows, even when scrolling a two-line logical line.
     asl ldtb1,x
     lda ldtb1,y
     asl
     ror ldtb1,x
-    lda ldtb1,y
+    lsr
     and #3
     ora #>viccol
     sta eah
@@ -115,8 +108,13 @@ scd20 lda (sal),y
     rts
 
 ;@ setpnt clrln
+rowpointers jsr setpnt
+    jmp scolor
 setpnt txa
+    ; The stock table lookup leaves carry intact for STUPT and HOME.
+    php
     jsr rowoffset
+    plp
     sta pnt
     lda ldtb1,x
     and #3
@@ -133,9 +131,10 @@ rowoffset sta pnt
     rts
 
 ; Keep CLRln callable via SYS 59903 with the row number in X.
-;@ clrln clrln
-    .pushseg
+;@ clrln clr10
     .segment "CLEARLINE"
+clrln ldy #llen-1
+    jsr rowpointers
 ;@ clr10 dspp
 clr10 lda color
     sta (user),y
@@ -144,7 +143,7 @@ clr10 lda color
     dey
     bpl clr10
     rts
-    .popseg
+    .segment "DISPLAY"
 ;@ cpatch fpatch
 ;@ wlog30 findst
 wlog30 asl ldtb1,x
@@ -157,6 +156,7 @@ wlog30 asl ldtb1,x
 ; Control characters share a dispatch for both PETSCII ranges. Keep
 ; quote/insert precedence (DEL in quotes and INS in insert mode).
 ;@ prt nxln
+    .segment "PRINTCHAR"
 prt pha
     sta data
     txa
@@ -273,8 +273,11 @@ left jsr moveleft
     jmp loop2
 moveleft tya
     beq previous
-    jsr chkbak
-    dey
+    ; Y still holds PNTR. Only column 40 crosses a physical row.
+    cpy #llen
+    bne :+
+    dec tblx
+:   dey
     sty pntr
     rts
 previous jmp bkln
@@ -326,6 +329,13 @@ blank lda #' '
     jmp loop2
 
 ;@ finput panic
+; Finish VIC initialisation here so VPAN, PANIC and the keyboard loop
+; all start at their original addresses. Keep the descending write order.
+clearvic lda #0
+:   sta vicreg-1,x
+    dex
+    bne :-
+    rts
 vpan jsr panic
     jmp nxtd
 
@@ -336,15 +346,13 @@ vpan jsr panic
 ;@ panic lp2
 panic ldx #3
     jsr clall2
-initv ldx #47
-px4 lda #0
-    cpx #18
-    bcc :+
-    lda tvic-18,x
-:   sta vicreg-1,x
+initv ldx #30
+px4 lda tvic-1,x
+    sta vicreg+16,x
     dex
     bne px4
-    rts
+    ldx #17
+    bne clearvic
 ;@ tvic runtb
 tvic .byte $9b,55,0,0,0,$08,0,$14,$0f,0,0,0,0,0,0
     .byte 14,6,1,2,3,4,0,1,2,3,4,5,6,7

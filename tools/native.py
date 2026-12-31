@@ -573,8 +573,10 @@ def skeleton_segments():
 # SYS (58629 SCREEN, 58692 clear screen, 58726 home, 58732 set cursor).
 file_area = (0xeebb, 0xf69b, "RS232 MESSAGES CHANNEL INMSG OP_bases SHORTMSG PI FR4 NEGHF BOOTMSG")
 kernal_areas = [
-    (0xe500, 0xe9ff, "EDITOR OP_letter1 WEIGHTSLO KEYS"),
-    (0xe9ff, 0xea31, "CLEARLINE ERRMSG WEIGHTSMID TEN"),
+    (0xe500, 0xe716, "EDITOR TEN"),
+    (0xe716, 0xe9ff, "PRINTCHAR OP_letter1 WEIGHTSLO KEYS ERRMSG WEIGHTSMID"),
+    (0xe9ff, 0xea13, "CLEARLINE"),
+    (0xea13, 0xea31, "DISPLAY"),
     (0xea31, 0xed09, "KEYBOARD ARRAYSIZE OP_patterns"),
     (0xed09, 0xeebb, "SERIAL"),
     file_area,
@@ -878,7 +880,9 @@ def verify_kernal(symbols):
                  # screen init 58648, I/O init 64931.
                  iobase=0xe500, scrorg=0xe505, plot=0xe50a, plot10=0xe513,
                  cint=0xe518, ioinit=0xfda3,
-                 clsr=0xe544, nxtd=0xe566, stupt=0xe56c)
+                 clsr=0xe544, nxtd=0xe566, stupt=0xe56c,
+                 vpan=0xe59a, panic=0xe5a0, lp2=0xe5b4, loop3=0xe5cd,
+                 prt=0xe716, dspp=0xea13, dspp2=0xea1c, scolor=0xea24)
     for label, address in fixed.items():
         assert symbols["." + label] == address, label
     stock = (root / "build/kernal.bin").read_bytes()

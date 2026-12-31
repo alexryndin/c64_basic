@@ -287,7 +287,7 @@ def editor():
     rng = Random(6410)
     keys = [13, 145, 20, 148, 18, 19, 17, 29, 157]
     sequence = [rng.choice(keys + [rng.randrange(256) for _ in range(5)]) for _ in range(10000)]
-    for base, entry, inputs in [(0x0400, "prt", range(256)), (0x0400, "prt", sequence),
+    for base, entry, inputs in [(0x0400, 0xe716, range(256)), (0x0400, 0xe716, sequence),
                                 (0x4400, 0xffd2, sequence), (0x8000, 0xffd2, sequence),
                                 (0xcc00, 0xffd2, sequence)]:
         machines = Machine(""), Machine("native")
@@ -309,13 +309,42 @@ def editor():
                 cpu.a, cpu.x, cpu.y, cpu.p = char, x, y, 0x30 | (i & 1)
                 assert machine.call(entry) is None
                 registers.append((cpu.a, cpu.x, cpu.y, cpu.p & 1))
-            if entry == 0xffd2:
-                assert registers[0] == registers[1], (hex(base), i, char, registers)
+            assert registers[0] == registers[1], (hex(base), i, char, registers)
             for lo, hi in [(base, base+1024), (0xd800, 0xdbe8), (0xc6, 0xf5),
                            (0x286, 0x28c), (0xd000, 0xd030)]:
                 expected, actual = (machine.memory[lo:hi] for machine in machines)
                 assert expected == actual, (hex(base), i, char, hex(lo))
     print("All PETSCII bytes, 10000 PRT operations and 30000 CHROUT calls on relocated screens OK")
+
+
+def editor_entries():
+    def exercise(rom, address, carry):
+        machine = Machine(rom)
+        m, cpu = machine.memory, machine.cpu
+        m[0x288] = 4
+        assert machine.call("cint") is None
+        assert machine.call(0xff8a) is None
+        m[0xc6], m[0xc9] = 3, 0xff
+        m[0x277:0x27a] = b"XY\r"
+        m[0xd020:0xd022] = bytes([2, 4])
+        m[0xd000:0xd011] = bytes(range(1, 18))
+        if address in (0xe59a, 0xe5a0):
+            m[0x99:0x9b] = bytes([1, 2])
+        if address in (0xe566, 0xe56c, 0xe59a, 0xe5a0):
+            m[0xd3], m[0xd6] = 3, 4
+        if address == 0xe5cd:
+            # LOOP3 expects the caller to have stacked Y, then X.
+            m[0xc000:0xc007] = bytes.fromhex("98 48 8a 48 4c cd e5")
+            address = 0xc000
+        cpu.a, cpu.x, cpu.y, cpu.p = 65, 12, 10, 0x30 | carry
+        assert machine.call(address) is None
+        return (cpu.a, cpu.x, cpu.y, cpu.p & 1, m[0x99:0x9b], m[0xc6:0xf5],
+                m[0x277:0x281], m[0x400:0x7e8], m[0xd000:0xd02f], m[0xd800:0xdbe8])
+
+    for address in (0xe566, 0xe56c, 0xe59a, 0xe5a0, 0xe5b4, 0xe5cd, 0xea13, 0xea1c, 0xea24):
+        for carry in (0, 1):
+            assert exercise("", address, carry) == exercise("native", address, carry), hex(address)
+    print("Direct HOME, STUPT, VPAN, PANIC, LP2, LOOP3, DSPP, DSPP2 and SCOLOR calls match KERNAL 901227-03")
 
 
 def memory_moves():
@@ -530,6 +559,7 @@ if __name__ == "__main__":
     arithmetic()
     relations()
     tokenizer()
+    editor_entries()
     editor()
     memory_moves()
     external_moves()

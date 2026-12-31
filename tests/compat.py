@@ -159,6 +159,11 @@ cases = [
     # Clear, set cursor from RAM, home and query the screen dimensions.
     '10 SYS58692:POKE211,8:POKE214,7:SYS58732:PRINT "E56C"\n'
     '20 SYS58726:PRINT "HOME"\n30 SYS58629:PRINT PEEK(781),PEEK(782)\nRUN\n',
+    # Call PRT, PANIC and DSPP at the original 901227-03 addresses.
+    '10 POKE780,65:SYS59158:PRINT 42\nRUN\n',
+    'POKE53280,2:POKE53281,4:POKE781,12:SYS58784:PRINT PEEK(53280)AND15\n',
+    '10 PRINT CHR$(147);:POKE780,1:POKE781,5:SYS59923\n'
+    '20 PRINT PEEK(1024)\nRUN\n',
     # SYS 59903 clears row X (including its colour RAM), as in Lander64.
     '10 PRINT CHR$(147);:FOR I=1503 TO 1544:POKE I,42:NEXT\n'
     '20 POKE646,1:POKE781,12:SYS59903\n'

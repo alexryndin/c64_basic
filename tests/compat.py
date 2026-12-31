@@ -2,6 +2,15 @@
 from vice import run
 
 
+def statement(address, body, argument=False):
+    """Call a V2 statement from a SYS extension at $C000."""
+    # Drop the SYS return address, leaving the BASIC dispatcher on the
+    # stack. CHRGET consumes the comma in SYS49152,100; CHRGOT reads EOL.
+    code = [0x68, 0x68, 0x20, 0x73 if argument else 0x79, 0, 0x4c, address & 255, address >> 8]
+    return ('10 FOR I=0 TO 7:READ A:POKE49152+I,A:NEXT\n'
+            '20 DATA ' + ','.join(map(str, code)) + '\n' + body + 'RUN\n')
+
+
 cases = [
     '10 FOR I=1 TO 5\n20 PRINT I;\n30 NEXT\nRUN\n',
     '10 A=B:C$=D$:PRINT A;LEN(C$)\nRUN\n',
@@ -82,6 +91,22 @@ cases = [
     'PRINT 3=-(-3);A(1)=0;2^3^2;(2^3)^2;2^(3^2);0^0\n',
     '10 PRINT (-2)^3;(-2)^1;(-2)^4;(-2)^(-3)\nRUN\n',
     '10 PRINT "X"\n20 PRINT "Y"\n30 PRINT "Z"\nLIST 10-20\nLIST -20\nLIST 20-\n',
+    # LIST at $A69C expects the CHRGOT flags for end of input.
+    '10 PRINT "TEST"\nPOKE780,0:POKE783,35:SYS42652\n',
+    # Temporarily install INC $C100 / RTS at IGONE, JSR $A7E1, then
+    # restore $A7E4. The hook must have run exactly once.
+    '10 FOR I=0 TO 27:READ A:POKE49152+I,A:NEXT\n'
+    '20 DATA 169,24,141,8,3,169,192,141,9,3,32,225,167\n'
+    '30 DATA 169,228,141,8,3,169,167,141,9,3,96,238,0,193,96\n'
+    '40 POKE49408,0:SYS49152\n50 PRINT PEEK(49408)\nRUN\n',
+    # RESTORE at $A81D and RUN at $A871.
+    '10 DATA 42,44:READ A:SYS43037:READ B:PRINT A;B\nRUN\n',
+    '10 PRINT "RESTART":END\n'
+    'POKE49152,104:POKE49153,104:POKE49154,32:POKE49155,121:POKE49156,0\n'
+    'POKE49157,76:POKE49158,113:POKE49159,168:SYS49152\n',
+    statement(0xa883, '30 SYS49152,100:PRINT "BACK":END\n100 PRINT "GOSUB":RETURN\n', True),
+    statement(0xa8a0, '30 SYS49152,100\n40 PRINT "FAILED":END\n100 PRINT "GOTO":END\n', True),
+    statement(0xa8d2, '30 GOSUB 100:PRINT "BACK":END\n100 PRINT "RETURN":SYS49152\n'),
     '10 A%=-32768:B%=32767:PRINT A%;B%;NOT B%;A% OR 3;B% AND 255\nRUN\n',
     '10 PRINT 32768;65535;65536;99999999.9;999999999;1E9;1E-3;1E-2\nRUN\n',
     '10 DATA 6399,6400,63999,64000,65535,65536,-65537,0000049152\n'

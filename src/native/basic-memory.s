@@ -352,7 +352,6 @@ stopc bne contrt
     bpl :-
 
 ;@ cont run
-;@ gosub gosub
 cont bne contrt
     ldx #errcn
     ldy oldtxt+1
@@ -365,3 +364,6 @@ cont bne contrt
     dex
     bpl :-
 contrt rts
+; CONT, GOTO and RETURN can all reach the same error exit before RUN.
+userr ldx #errus
+control_error jmp error

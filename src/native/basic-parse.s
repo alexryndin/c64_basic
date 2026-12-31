@@ -154,6 +154,7 @@ findg1 jsr mul10
 finc jsr chrget
     bcc findig
     bcs fin1
+negxqs jmp negop
 
 ;@ finedg finedg
 basic_hex ldy #$50
@@ -163,7 +164,6 @@ hex_value jsr parse_hex
 finqng lda sgnflg
     bmi negxqs
     rts
-negxqs jmp negop
 
 ; TENEXP is at most 9 here. Neither shift nor the sum of ten times
 ; TENEXP and an ASCII digit can carry, so SBC also subtracts one.
@@ -332,18 +332,19 @@ andop ldy #0
     jsr movfa
     jsr ayint
     pla
-    ldx count
+    ; AYINT returns Y=0. CPY clears carry for OR, sets it for AND.
+    cpy count
     beq doand
     ora faclo
     tay
     pla
     ora facmo
-    jmp givayf
+    bcc boolean
 doand and faclo
     tay
     pla
     and facmo
-    jmp givayf
+boolean jmp givayf
 
 ; Compare each character only after checking both descriptor lengths.
 ; FCOMP already returns Z on equality and C on a negative result.

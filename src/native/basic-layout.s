@@ -46,22 +46,28 @@ asmtext sta endchr
 skiphi inx
     bne kloop
 
-; Keep the fall-through from FOR to NEWSTT even for an empty line tail.
+; A colon dispatches through IGONE just like the first statement of a
+; line. The line number is already current on that path.
 ;@ dircn1 gone
-dircn1 jsr lineheader
-;@ glet morsts
-glet cmp #('!' ^ $80)
-    bne :+
-    jmp assemble_line
-:   jmp let
-;@ addon addon
-    beq addon                   ; DATAN stops on an equal comparison
+morsts cmp #':'
+    beq gone
+snerr1 jmp snerr
+; Both the assembler and DIRCN1 read a line number and skip that header.
+; ADDON returns to the caller, which for DIRCN1 is GONE at $A7E1.
 lineheader iny
     lda (txtptr),y
     sta curlin
     iny
     lda (txtptr),y
     sta curlin+1
+    jmp addon
+dircn1 jsr lineheader
+;@ glet morsts
+glet cmp #('!' ^ $80)
+    bne :+
+    jmp assemble_line
+:   jmp let
+;@ morsts snerrx
 
 ;@ okmsg okmsg
     .pushseg

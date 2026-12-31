@@ -182,7 +182,7 @@ def basic(text):
          "cmp #59|beq notabr|cmp #tabtk|beq taber|cmp #spctk|clc|beq taber|cmp #44|beq comprt"),
         ("jsr iodone|jmp data", "jsr iodone|nodata jmp data"),
         # Share common parser sequences. CHRGET returns carry clear for a digit.
-        ("jsr chrget|jsr linget", "jsr linenum"),
+        ("onglp1 jsr chrget|jsr linget", "onglp1 jsr linenum"),
         ("linget ldx #0", "linenum jsr chrget|linget ldx #0"),
         # A backwards GOTO searches from TXTTAB and needs no scan to
         # the end of the current line. Only forward jumps use REMN's Y.
@@ -297,9 +297,8 @@ def basic(text):
         ("nop|beq dircon", "beq dircon"),
         # Conditions at these jumps are known from the immediately
         # preceding instruction. Keep the labels visible in the listing.
-        ("bne dircn1|jmp endcon", "beq endcon"),
-        ("jsr clearc|jmp runc2", "jsr clearc|beq runc2"),
-        ("userr ldx #errus|jmp error", "userr ldx #errus|control_error jmp error"),
+        ("bne dircn1|jmp endcon", "bne dircn1|bcc endcon"),
+        ("ldx #errrg|.byt $2c|userr ldx #errus|jmp error", "ldx #errrg|bne control_error"),
         # CRFIN only complements A; STRPR2 immediately discards it.
         ("iny|cmp #13|bne strpr2|jsr crfin|jmp strpr2", "iny|bne strpr2"),
         ("ldy #>fhalf|jmp fadd", "ldy #>fhalf|bmi fadd"),
@@ -330,7 +329,8 @@ def basic(text):
 # source that are entered through JSR/JMP only and leave through RTS/JMP.
 BLOCKS = {
     "copychar": ("copychar", "crunch"),
-    "restor": ("restor", "iscntc"),
+    "stxtpt": ("stxtpt", "list"),
+    "lineheader": ("lineheader", "dircn1"),
     "getdest": ("getdest", "next"), "cat": ("cat", "freedesc"), "cksma0": ("cksma0", "sqr"),
     "setend": ("setend", "fndlin"), "shiftr": ("shiftr", "fone"), "swapinput": ("swapinput", "read"),
     "sqr05": ("sqr05", "sqr20"), "logcn2": ("logcn2", "sqr05"),
@@ -367,10 +367,11 @@ TAIL_SLOT = "$tail"
 FILE_SLOT = "$files"
 slots = {
     FILE_SLOT: ["negfac", 2],
-    "bltu": ["convert", "ENCODE", 1],
-    "list": ["copychar"],
+    "bltu": ["log2", "pi2", "ENCODE"],
+    "list": ["copychar", "rmulc"],
     "for": ["setend"],
-    "ngone": ["rmulc", "restor"],
+    "dircn1": ["readint"],
+    "return": [2],  # shorter backwards GOTO path ends at GORTS
     "let": ["LOOKUP"],
     "printn": ["n9999", "EXPORT"],
     "strout": ["n0999"],
@@ -380,40 +381,39 @@ slots = {
     "qdot": ["conversions"],
     "notop": ["cksma0", 1],
     "orop": ["accum16"],
-    "ptrget": ["readint", "weights"],
-    "flpint": ["shiftr", "ROOM", 1],
+    "ptrget": ["lineheader", "ROOM"],
+    "flpint": ["shiftr", "weights"],
     "isary": ["syscall"],
     "fre": ["bvtrs"],
     "frestr": ["ADDRESS"],
     "gtbytc": ["fingo"],
     "fsub": ["getdest"],
     "fadd": ["inputchan"],
-    "log": ["iscomma", "ASM", 1],
+    "log": ["defaultdev", "ASM"],
     "conupk": [3],
     "fdiv": ["swapinput", 1],
     "movfm": ["mov3f", "tryagn", "sqr20"],
     "qint": ["freedesc"],
     "int": ["logcn2"],
-    "finlog": [4],
-    "inprt": ["log2"],
+    "finlog": [1],
+    "inprt": ["stxtpt"],
     "sqr": ["OPERAND"],
     "fpwrt1": ["sqr05"],
     "rnd": ["number_error"],
     # 5tookitoptimized.bas calls QSETNR directly. The shorter CIA reads
     # leave nine bytes after RND(0)'s unconditional JMP to STRNEX.
-    "qsetnr": ["defaultdev", 2],
+    "qsetnr": ["convert"],
     "cos": ["exignt", "fndfor"],
     "tantail": ["incfac", "tanpro"],
     "atn": ["fmaptr"],
-    "panic": ["pi2", 1],
+    "panic": ["iscomma"],
     TAIL_SLOT: ["cat", "raddc", "OP_letter0"],
 }
 # Blocks that only work in one slot: ERRDIR reaches the RTS inside the
-# vector table with a relative branch; RESTOR left of NGONE keeps NEWSTT's
-# branch to ENDCON in range while the room in front of NGONE is filled.
+# vector table with a relative branch.
 # MOV3F ends in a short branch to MOVTEMP behind MOVFM, so it has to share
 # the ca65 segment with it: no assembler segment may follow it in the slot.
-FIXED = {"bvtrs": "fre", "restor": "ngone", "mov3f": "movfm"}
+FIXED = {"bvtrs": "fre", "mov3f": "movfm"}
 # The stock entry point that a slot's room is measured to, when the native
 # routine in front of it has another length than in V2.
 # The TI$ parser is entered by the BASIC-BOSS runtime at $A9E3, behind
@@ -421,7 +421,7 @@ FIXED = {"bvtrs": "fre", "restor": "ngone", "mov3f": "movfm"}
 # LIST with an upper bound falls through to LSTEND; odd powers of a
 # negative number fall through to NEGOP. Insert only before the branch
 # targets LIST and FPWRT1, never on either fall-through path.
-PIN_OF = {"bltu": "bltuc", "list": "lstend", "for": "newstt", "let": "tistring", "isary": "fcerr",
+PIN_OF = {"bltu": "bltuc", "for": "newstt", "dircn1": "gone", "let": "tistring", "isary": "fcerr",
           "fpwrt1": "negop", "panic": "ready"}
 
 
@@ -432,7 +432,9 @@ PINNED = dict(
     errfin=0xa469, readyx=0xa474, main=0xa480, nmain=0xa483, fini=0xa52a, lnkprg=0xa533,
     inlin=0xa560, crunch=0xa579, ncrnch=0xa57c, mustcr=0xa5ac, reser=0xa5b6, rescon=0xa5b8,
     getbpt=0xa5c7, stuffh=0xa5c9, nthis1=0xa5f9, crdone=0xa609, fndlin=0xa613, runc=0xa659, clear=0xa65e,
-    lstend=0xa6bb, nqplop=0xa71a, newstt=0xa7ae, ngone=0xa7e4, tistring=0xa9e3, printn=0xaa80,
+    list=0xa69c, lstend=0xa6bb, nqplop=0xa71a, newstt=0xa7ae, gone=0xa7e1, ngone=0xa7e4,
+    iscntc=0xa82c, end=0xa831, run=0xa871, gosub=0xa883, goto=0xa8a0, **{"return": 0xa8d2},
+    tistring=0xa9e3, printn=0xaa80,
     cmd=0xaa86, print=0xaaa0, strout=0xab1e, strprt=0xab21, outspc=0xab3b, outqst=0xab45, outdo=0xab47,
     frmnum=0xad8a, frmevl=0xad9e, eval=0xae83, neval=0xae86, qdot=0xaead,
     chkcls=0xaef7, chkopn=0xaefa, chkcom=0xaefd, synchr=0xaeff, snerr=0xaf08, readclock=0xaf7b,
@@ -834,6 +836,9 @@ def verify_calls(symbols):
     for lo, hi in (
         (0xa5b3, 0xa5b6), (0xa5bc, 0xa5bf),  # Hi-Res BASIC keyword patches
         (0xa5fa, 0xa5fd), (0xa5ff, 0xa602),
+        (0xa7e1, 0xa7e4),                    # GONE jumps through the user's IGONE vector
+        (0xa81d, 0xa832),                    # BASIC RESTORE, ISCNTC, STOP and END
+        (0xa871, 0xa8a0),                    # RUN, GOSUB and their shared RUNC2
         (0xa9e7, 0xa9ed),                    # MOSpeed: TI$ after length check
         (0xab25, 0xab29),                    # print X bytes at INDEX
         (0xaf7b, 0xaf92),                    # READCLOCK, FLOATCLOCK, PACKCLOCK

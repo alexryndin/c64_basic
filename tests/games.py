@@ -147,6 +147,40 @@ def lander():
     yield Step("endcon", 2200, text="CRASHED")
 
 
+def landing(brake):
+    # Line 2700 enables two sprites. The game writes only the first pointer
+    # ($07F8). Give $07F9 a known power-on value before either sprite is used.
+    initial = 0x80 if brake else 0x01
+
+    def fly():
+        yield Step("newstt", 1000, at_line=True, commands=(f"> 07f9 {initial:02x}",))
+        # Drift left to the pad, cancel horizontal speed, then optionally
+        # fire the engine for eleven turns to land below the speed limit.
+        for turn in range(1, 66 if brake else 58):
+            buttons = {1: 4, 49: 8}.get(turn, 0)
+            if brake and 51 <= turn <= 61:
+                buttons = 1
+            yield stick(1210, 2, buttons)
+        if brake:
+            yield Step("csys", 1910)
+            yield Step("for", 4400, text="YOU WIN. PREPARE FOR NEXT LEVEL", at_line=True)
+            yield Step("csys", 1910)
+        else:
+            yield Step("endcon", 4500, text="TOO FAST")
+
+    for states in compare("lander64.bas", fly):
+        assert states[0][0x7f9] == 0
+        for ram in states[1:]:
+            assert ram[0x7f9] == initial and ram[0xd015] == 3
+        assert sum(ram[0x7f8] == 14 for ram in states) == (11 if brake else 0)
+        if brake:
+            assert states[-2][0xd000:0xd002] == bytes((126, 208))
+            assert states[-1][0xd000:0xd002] == bytes((150, 50))
+            assert states[-1][1024:2024] != states[1][1024:2024]
+        else:
+            assert states[-1][0xd000:0xd002] == bytes((126, 209))
+
+
 def blackjack():
     # The original multi-file loader installs the CARD extension at $C08A.
     yield Step("get", 200, "I", "PER GIOCARE", random_calls=400)
@@ -231,6 +265,8 @@ def replay(rom, image, steps, samples=None, boot=None, limit=183):
     # Sell It's character set at $3000-$3fff overlaps its arrays at the
     # default load address. Move the BASIC start on both machines.
     prefix = "poke44,64:poke16384,0:new\\n" if image.stem == "sellit" else ""
+    # The default random power-on bits can change even an unused sprite
+    # pointer in Lander64 (#8). Keep comparing both pointers at every stop.
     args = ["x64sc", "-default", "-pal", "-raminitrandomchance", "0",
             *firmware(rom), "-console", "-nativemonitor",
             "+sound", "-warp", "-drive8truedrive", "+trapdevice8", "-8", disk,
@@ -307,6 +343,10 @@ def state(ram, name):
     playing_shop = name == "sellit.txt" and int.from_bytes(ram[57:59], "little") == 300
     if name == "lander64.bas" or playing_shop:
         regions["sprites"] = ram[832:960] + ram[2040:2042] + ram[0xd000:0xd004]
+    if name == "lander64.bas":
+        regions["sprite control"] = ram[0xd010:0xd011] + ram[0xd015:0xd016] + bytes(
+            c & 15 for c in ram[0xd027:0xd029])
+        regions["RND seed"] = ram[0x8b:0x90]
     if playing_shop:
         regions["charset"] = ram[0x3000:0x4000]
     if name in ("blackjack.d64", "briscola.d64"):
@@ -348,3 +388,5 @@ if __name__ == "__main__":
                            ("poker.bas", poker), ("lander64.bas", lander),
                            ("blackjack.d64", blackjack), ("briscola.d64", briscola)]:
         compare(name, scenario)
+    landing(brake=False)
+    landing(brake=True)

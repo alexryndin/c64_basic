@@ -106,8 +106,19 @@ def starfront():
     yield order(4)
 
 
+BOOT = 'load"starfront",8\\nrun\\n'
+
+
+def live():
+    import live_clock
+    steps = [games.Step("get", 11824, " ", TITLE, at_line=True),
+             wait("OBJECTIVE SECTOR"), games.Step("input", 250, text=MENU)]
+    live_clock.compare("board-starfront.d64", steps, clocks=2, boot=BOOT)
+
+
 TESTS = [
-    ("board-starfront.d64", starfront, dict(boot='load"starfront",8\\nrun\\n', limit=183)),
+    ("board-starfront.d64", starfront, dict(boot=BOOT, limit=183)),
+    live,
 ]
 
 

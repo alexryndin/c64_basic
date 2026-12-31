@@ -159,6 +159,27 @@ def random_entry():
     print("QSETNR at $E0BE: 4096 seeds, FAC and guard bytes match BASIC V2")
 
 
+def clock():
+    """Keep the original KERNAL's midnight boundary, including tick 5184000."""
+    rng = Random(6510)
+    starts = [*range(254, 259), *range(65534, 65539), *range(5183997, 5184004)]
+    starts.extend(rng.randrange(5184000) for _ in range(8192))
+    for machine in (Machine(""), Machine("native")):
+        m, cpu = machine.memory, machine.cpu
+        for start in starts:
+            cpu.a, cpu.x, cpu.y = start & 255, start >> 8 & 255, start >> 16
+            assert machine.call(0xffdb) is None  # SETTIM
+            assert m[0xa0:0xa3] == start.to_bytes(3, "big")
+            assert machine.call(0xffea) is None  # UDTIM
+            assert machine.call(0xffde) is None  # RDTIM
+            tick = start + 1 if start < 5184000 else 0
+            assert cpu.a + (cpu.x << 8) + (cpu.y << 16) == tick, start
+            cpu.p = 0x31
+            assert machine.call(0xaf7b) is None  # READCLOCK: TI in FAC
+            assert m[0x61:0x67] == integer_fac(tick) and m[0x70] == 0, start
+    print(f"{len(starts)} KERNAL clock updates and BASIC TI conversions OK")
+
+
 def relations():
     """DOREL shares the numeric and string result flags for all six operators."""
     stock, native = Machine(""), Machine("native")
@@ -556,6 +577,7 @@ def literal_val():
 if __name__ == "__main__":
     external_fac()
     random_entry()
+    clock()
     arithmetic()
     relations()
     tokenizer()

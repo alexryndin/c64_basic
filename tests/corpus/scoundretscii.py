@@ -51,8 +51,16 @@ def scoundretscii():
     yield games.Step("get", 30, text="LAST MONSTER", at_line=True)
 
 
+def live():
+    import live_clock
+    steps = [games.Step("peek", 7420, " ", "SCOUNDRETSCII", at_line=True),
+             games.Step("get", 30, text=STATUS, at_line=True)]
+    live_clock.compare("board-scoundretscii.bas", steps, clocks=2)
+
+
 TESTS = [
     ("board-scoundretscii.bas", scoundretscii),
+    live,
 ]
 
 

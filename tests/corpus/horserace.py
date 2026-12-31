@@ -43,7 +43,7 @@ def race(number, price, seed, horse, top3, winners, coins, left):
     yield wait(left)
 
 
-def horserace():
+def setup():
     # "-1" as the first name opens the settings menu.
     yield games.Step("input", 23, "-1\r", "TYPE NAME OF HUMAN PLAYER")
     yield games.Step("input", 964, "2\r", "GAME SETTINGS: 1. KEY WAIT (SET: 300 )")
@@ -57,6 +57,10 @@ def horserace():
     for player in range(3, 10):
         yield games.Step("input", 23, "\r",
                          f"NAME OF PLAYER {player - 1} ? CPU {player - 2} ENTERED THE GAME NAME OF PLAYER {player}")
+
+
+def horserace():
+    yield from setup()
     # Race 1: SAM's horse 1 loses; race 2: horse 2 is second; race 3: horse 3 is second.
     # The computer players' picks come from RND(0), so only SAM's lines and the
     # race itself (TOP 3, seeded) are asserted; the coins of CPU players vary.
@@ -75,8 +79,19 @@ def horserace():
     yield games.Step("input", 29, "5\r", "# 4 RACE OF THE DAY. BET PRICE IS 63 PLAYER SAM PICK A HORSE (1-9)")
 
 
+BOOT = 'load"horserace",8\\nrun\\n'
+
+
+def live():
+    import live_clock
+    steps = [*setup(), games.Step("input", 29, "1\r", "PLAYER SAM PICK A HORSE"),
+             wait("LETS GET READY FOR THE RACE!"), wait("TOP 3:")]
+    live_clock.compare("board-horserace.d64", steps, clocks=1, cia=8, boot=BOOT)
+
+
 TESTS = [
-    ("board-horserace.d64", horserace, dict(boot='load"horserace",8\\nrun\\n', limit=210)),
+    ("board-horserace.d64", horserace, dict(boot=BOOT, limit=210)),
+    live,
 ]
 
 

@@ -16,6 +16,8 @@ games.SOURCES.update(SOURCES)
 
 def scenario():
     yield games.Step("get", 6020, " ", "PRESS ANY KEY TO START THE GAME")
+    yield games.Step("newstt", 2410, at_line=True)  # before enabling all eight sprites
+    yield games.Step("newstt", 2470, at_line=True)  # sprite 0 has moved to (100, 80)
     yield games.Step("newstt", 1250, text="JUST FOR THE FUN OF IT PRESENTS L-GAME", at_line=True)
     yield games.Step("newstt", 1600, text="UP TO YOU", at_line=True)   # after PEEK(56321)
     # Move right through X=255 to the clamp at 296, back to X=216,
@@ -29,17 +31,24 @@ _state = games.state
 
 
 def state(ram, name):
-    """The harness regions plus the pointer sprite (shape at 832, pointer 2040).
-    Until the program sets the pointer it holds VICE's random power-on RAM,
-    which differs between the two emulator processes."""
+    """Compare the pointer shape, all eight sprite pointers and VIC-II settings."""
     regions = _state(ram, name)
     if name == NAME:
-        regions["sprite data"] = ram[0x0340:0x0380]
-        if int.from_bytes(ram[57:59], "little") != 6020:    # set at line 2440, after the title
-            regions["sprite data"] += ram[0x07f8:0x07fa]
-        regions["vic"] = (ram[0xd000:0xd002] + ram[0xd010:0xd011] + ram[0xd015:0xd016]
-                          + ram[0xd01c:0xd01f] + ram[646:647])
-        if int.from_bytes(ram[57:59], "little") == 1280:
+        line = int.from_bytes(ram[57:59], "little")
+        regions["sprite data"] = ram[0x0340:0x0380] + ram[0x07f8:0x0800]
+        regions["vic"] = (ram[0xd000:0xd011] + ram[0xd015:0xd019] + ram[0xd01a:0xd01e]
+                          + ram[0xd025:0xd02f] + ram[646:647])
+        # Line 2420 enables every sprite at (0,0). Depending on the raster,
+        # sprite 0 can leave before the first overlap. The game never reads
+        # $D01E. Allow only bit 0 to vary, and only after positioning it.
+        if line in (6020, 2410):
+            assert ram[0xd015] == ram[0xd01e] == 0
+        else:
+            assert ram[0xd015] == 255 and ram[0x7f8] == 13
+            assert ram[0xd01e] in (0xfe, 0xff), (line, ram[0xd01e])
+        if line == 2470:
+            assert ram[0xd000:0xd002] == bytes([100, 80])
+        if line == 1280:
             assert ram[0xd000:0xd002] == bytes([216, 110]) and not ram[0xd010] & 1
             assert ram[0xd954] & 15 == 1   # the selected cell is white
     return regions

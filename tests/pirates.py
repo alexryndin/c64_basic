@@ -61,7 +61,7 @@ DATES = {
 }
 
 # Outside these areas compare RAM byte for byte. At sea the game uses KERNAL
-# as tile data; check those characters against each ROM in chart_regions().
+# as tile data and animates the water on IRQs. Check these in sea_regions().
 IGNORE = [
     (0x0000, 0x002A, "zero page scratch; the conversion vectors are checked below"),
     (0x003B, 0x00FF, "zero page scratch, the jiffy clock and the game's own bytes"),
@@ -93,6 +93,31 @@ def window(ram):
     return " ".join(" ".join(screen(ram)).split())
 
 
+class PiratesMachine(Machine):
+    """Track the IRQ countdown which selects when the water tiles rotate."""
+    water = None
+
+    def sample(self, name, address, out):
+        value = super().sample(name, address, out)
+        if address == 0x9758:
+            # $9750 decrements the counter. On underflow the IRQ reads SID,
+            # AND #7, ADC #9, STA $960D. There is no CLC before the ADC.
+            status = re.search(r" SP:\w{2} (\S{8}) ", out)[1]
+            assert status[-1] in ".C" and status[4] != "D", status
+            data = self.memory(0x960d, 0x9616)
+            assert data[0] == 255 and data[6] == 1, data
+            frame = data[-1]
+            if self.water:
+                # The previous countdown must have just underflowed.
+                assert self.countdown(frame) == -1, (self.water, frame)
+            self.water = frame, 9 + (int(value[0], 16) & 7) + (status[-1] == "C")
+        return value
+
+    def countdown(self, frame):
+        start, ticks = self.water
+        return ticks - ((frame - start) & 255)
+
+
 class Session:
     """One playthrough that answers whatever the game asks."""
 
@@ -100,8 +125,8 @@ class Session:
         self.rom = rom
         self.name = (rom or "stock") + tag    # file names for dumps and screenshots
         self.force = force                    # (month, half): answer to give instead of the table
-        self.m = Machine(rom, disk=FOLDER / "PIRATES1.D64", keybuf='load"*",8,1\\n',
-                         log=OUT / f"monitor-{self.name}.log", strict=strict, limit=900)
+        self.m = PiratesMachine(rom, disk=FOLDER / "PIRATES1.D64", keybuf='load"*",8,1\\n',
+                                log=OUT / f"monitor-{self.name}.log", strict=strict, limit=900)
         self.m.sources = {f"{address:04x}": address for address in OSC3}
         if samples is not None:
             self.m.replay = {key: iter(values) for key, values in samples.items()}
@@ -204,11 +229,14 @@ class Session:
         self.snapshot(len(self.stops))
         self.chart()  # stopped immediately after the first read of the button
         self.at_sea = len(self.stops)
+        self.countdowns = []
         for skip, position in ((0, 0x5384), (3, 0x53a4), (5, 0x53e6)):
             m.until(BUTTON, skip=skip)
             line, _ = self.snapshot(len(self.stops))
             ram = self.stops[-1][2]
             assert line == 12970 and int.from_bytes(ram[0x9f02:0x9f04], "little") == position
+            assert ram[0x9613] == 1 and m.water
+            self.countdowns.append(m.countdown(ram[0x9616]))
         # Check that the VIC shows the buffer at $CC00 with the character
         # set at $E000. Skip the moving raster and the collision latches.
         m.cmd("bank io")
@@ -223,12 +251,13 @@ class Session:
         line, text = self.stop(len(self.stops))
         assert line == 8090 and "MAR 8, 1660." in text and "CONTINUE TRAVELS" in text, text
 
-    def chart_regions(self, step):
-        """The two screen buffers show adjacent 40-column slices of the map."""
+    def sea_regions(self, step):
+        """Predict the animation counter, map and adjacent 40-column screens."""
         frame = step - self.at_sea
         if frame < 0:
             return
         if frame < 3:
+            yield 0x960d, bytes([self.countdowns[frame]])
             yield 0x330, self.map
         else:
             # Back in BASIC, the menu has reused $0400 and restored the vectors.
@@ -396,12 +425,12 @@ def compare(limit=30):
     assert stock.video == native.video, "navigation: sprites, VIC settings or colours differ"
     for step, ((line, text, left), (other, right_text, right)) in enumerate(zip(stock.stops, native.stops)):
         assert line == other, (step, line, other)
-        # Check both maps independently. Only substitute verified character
-        # codes in the comparison copy, never in the emulated machines.
+        # Check both maps and IRQ counters independently. Only substitute
+        # verified bytes in the comparison copy, never in the emulated machines.
         if step >= stock.at_sea:
             left = bytearray(left)
             for session, ram in ((stock, left), (native, right)):
-                for start, data in session.chart_regions(step):
+                for start, data in session.sea_regions(step):
                     region = slice(start, start+len(data))
                     assert ram[region] == data, (session.name, step, hex(start))
                     left[region] = data
@@ -428,6 +457,7 @@ def compare(limit=30):
     screens = [s.stops[s.at_sea+2][2][0xcc00:0xcfe8] for s in (stock, native)]
     print(f"  {len(stock.tiles)} verified KERNAL reads per machine; "
           f"{sum(a != b for a, b in zip(*screens))}/1000 map characters differ as predicted")
+    print(f"  verified water animation counters: stock {stock.countdowns}, native {native.countdowns}")
     print(f"  replayed inputs: {counts.get('rnd', 0)} RND(0), {counts['jiffy']} PEEK(162), "
           f"{sum(counts.get(f'{address:04x}', 0) for address in OSC3)} SID oscillator reads")
     # From power-on to the town, without the frames the driver waits on purpose.

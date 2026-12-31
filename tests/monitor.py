@@ -164,7 +164,8 @@ class Machine:
         """Record a random input at `address`, or feed the recorded one.
 
         RND(0) has the four CIA timer bytes in the FAC. Other sources
-        leave their input in A or the configured registers."""
+        leave their input in A or the configured registers. Return the value
+        supplied to the running program, including on replay."""
         stream = self.replay.get(name, iter(())) if self.replay is not None else None
         if name == "rnd":
             for _ in range(5):
@@ -195,6 +196,7 @@ class Machine:
             self.cmd("> 0062 " + current)
         else:
             self.cmd("\n".join(f"r {reg} = ${value}" for reg, value in zip(registers, current)))
+        return current
 
     def check_replay(self):
         for name, stream in (self.replay or {}).items():

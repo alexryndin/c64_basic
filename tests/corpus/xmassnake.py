@@ -1,10 +1,8 @@
 """xmassnake (rosdec/xmassnake, GPL-3.0): a Christmas snake in pure BASIC V2.
 
-The snake is steered with a joystick in port 2 only (`J=NOTPEEK(56320)`); the
-harness has no joystick, so this plays the keyboard part: the title, the game
-running until the snake falls off the tree, and the end.  Without a joystick the
-snake starts heading right (`D=2`), crosses the base of the tree and falls after
-twelve steps, which is deterministic.
+The snake is steered with a joystick in port 2 (`J=NOTPEEK(56320)`).
+With no input the snake heads right and falls after twelve steps. A turn
+upwards at the start takes it to the star and the next level.
 """
 import sys
 
@@ -31,8 +29,18 @@ def xmassnake():
     yield games.Step("endcon", 350, text="SEI CADUTO!")
 
 
+def joystick():
+    yield games.Step("fnwait", 166, " ", "XMAS SNAKE")
+    yield games.stick(250, 2, 1)
+    yield games.Step("fnwait", 360, " ", "PUNTI: 220 * BUON NATALE!")
+    yield games.stick(250, 2, 8)
+    yield games.Step("fnwait", 350, " ", "PUNTI: 340 * SEI CADUTO!")
+    yield games.Step("endcon", 350, text="SEI CADUTO!")
+
+
 TESTS = [
     (NAME, xmassnake),
+    (NAME, joystick),
 ]
 
 

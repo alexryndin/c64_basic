@@ -65,9 +65,21 @@ def paddle_rally():
     yield games.Step("get", 620, text="POINTS: 1", skip=20)
 
 
+def joystick():
+    # Same seed as the keyboard run. Each poll of port 1 reverses the
+    # paddle (X=124 -> 103 -> 124 -> 103) before the ball hits the floor.
+    yield next(paddle())
+    yield games.Step("get", 620, text="POINTS: 0")
+    for buttons in (4, 8, 4):
+        yield games.stick(650, 1, buttons)
+        yield games.Step("get", 620, skip=20)
+    yield games.Step("endcon", 710, text="GAME OVER")
+
+
 TESTS = [
     (NAME, paddle),
     (NAME, paddle_rally),
+    (NAME, joystick),
 ]
 
 

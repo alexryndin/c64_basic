@@ -1,4 +1,4 @@
-"""Mirror Horror, keyboard version (steini1977/my-home-made-commodore-games,
+"""Mirror Horror, keyboard and joystick versions (steini1977/my-home-made-commodore-games,
 Unlicense: public domain): file `keyboard ver` on mirror-horror.d64.
 
 Pure BASIC V2: a 40x25 playfield in screen RAM (frame, ten mirrors, ten
@@ -45,8 +45,22 @@ def scenario():
     yield games.Step("endcon", 1090, text="MORE PLAYS?")
 
 
+def joystick():
+    # Port 2. Take the short route to the mirror at (32,21).
+    yield games.stick(146, 2, 16, "USE MIRROR TO KILL MONSTERS!")
+    for buttons in [4]*3 + [2]*12:
+        yield games.stick(604, 2, buttons)
+    # Tilt, pick up, put down, move up, fire the cannon.
+    for buttons in (16 | 4, 16 | 2, 16 | 1, 1, 16 | 8):
+        yield games.stick(604, 2, buttons)
+    yield games.stick(1071, 2, 1, "GOOD WORK YOU KILLED 1 ENEMIES")
+    yield games.stick(1071, 2, 16)
+    yield games.Step("endcon", 1090, text="MORE PLAYS?")
+
+
 TESTS = [
     (NAME, scenario, dict(boot=BOOT)),
+    (NAME, joystick, dict(boot='load"joystick ver",8\\nrun\\n')),
 ]
 
 

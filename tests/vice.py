@@ -63,7 +63,8 @@ def check_cold_boot(extension="cart"):
 
 
 def run(program, interactive=False, extension="cart", rom="basic.bin", disk=None,
-        tape=None, record=False, extra_args=(), stop_at=None):
+        tape=None, record=False, extra_args=(), stop_at=None, cycle_limit=None,
+        artifacts=Path("build"), standard=None):
     args = ["x64sc", "-default", "-basic", str((Path("build") / rom).resolve()),
             "-kernal", str(Path("build/kernal.bin").resolve())]
     monitor = []
@@ -79,6 +80,11 @@ def run(program, interactive=False, extension="cart", rom="basic.bin", disk=None
         program = "sys39680\nclr\n" + program
     elif extension:
         raise ValueError(extension)
+    standard = standard or os.getenv("C64_TEST_VIDEO")
+    if standard:
+        if standard not in ("pal", "ntsc"):
+            raise ValueError(standard)
+        args.append("-" + standard)
     if disk:
         args += ["-8", str(disk)]
     if tape:
@@ -87,7 +93,7 @@ def run(program, interactive=False, extension="cart", rom="basic.bin", disk=None
     args += extra_args
     if not interactive:
         args += ["-console", "-nativemonitor", "+sound", "-warp", "-limitcycles",
-                 "100000000" if tape else "30000000"]
+                 str(cycle_limit or (100000000 if tape else 30000000))]
         if stop_at is None:
             stop_at = 0xcfff
             program += "sys53247\n"
@@ -110,12 +116,14 @@ def run(program, interactive=False, extension="cart", rom="basic.bin", disk=None
     dump.unlink(missing_ok=True)
     result = subprocess.run(args, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, timeout=30 if tape or extra_args else 15)
-    Path("build/vice.log").write_bytes(result.stdout)
+    (artifacts / "vice.log").write_bytes(result.stdout)
     if result.returncode or not dump.exists():
         raise RuntimeError(result.stdout.decode(errors="replace")[-1800:])
     ram = dump.read_bytes()
-    Path("build/dump.bin").write_bytes(ram)
+    (artifacts / "dump.bin").write_bytes(ram)
     assert len(ram) == 65536
+    if standard:
+        assert ram[0x2a6] == (standard == "pal"), (standard, ram[0x2a6])
     screen = "".join(chr(c+64 if c < 32 else c) for c in ram[1024:2024])
     return ram, screen
 

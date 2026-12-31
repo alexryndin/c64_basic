@@ -3,17 +3,16 @@
 The original two-disk release is a 32 KB BASIC program with machine-code
 support routines; its text-window interpreter runs inside the BASIC
 interpreter. This plays the game from the title through the copy-protection
-question into the first town, reacting to whatever menu is on the screen,
-and checks that the native ROM pair reaches the identical state at every
-input wait.
+question into the first town, then trades with a merchant and visits the
+governor. Compare game state on the two ROM pairs at every input wait.
 
 Record the CIA timers read by RND(0), the SID's third oscillator and the
 jiffy clock read by PEEK(162) on stock and replay them on the native machine.
 
 The disk images are not distributed with this repository. Put PIRATES1.D64
 and PIRATES2.D64 of the original MicroProse release into
-.deps/games/pirates-esi/ to run the test (make test-pirates); without them
-it is skipped.
+.deps/games/pirates-esi/ to run the test (make test-pirates). Only a missing
+pair is skipped; incomplete or unexpected images fail the test.
 """
 from hashlib import sha256
 from pathlib import Path
@@ -39,6 +38,8 @@ WAITS = (8090, 1905, 2991, 1420)
 OSC3 = (0x9758, 0x97EF, 0xA6C1)
 JOYSTICK, ENABLED = 0x9710, 0x960F      # the game's joystick read; non-zero while it reads
 CURSOR = 0x9610                          # cursor sprite position, zero once a choice was taken
+# The merchant polls port 2 directly, separately for the fire button and direction.
+SHOP_FIRE, SHOP_MOVE = 0xA654, 0xA664    # just after LDA $DC00,Y
 NEWSTT = 0xA7AE                         # start of a BASIC statement, the same on both ROM pairs
 TITLE, TOWN = "START A NEW CAREER", "IS BUSTLING"
 
@@ -113,14 +114,51 @@ class Session:
         self.reached_town = False
 
     def stop(self, step):
+        self.m.at_line(*WAITS, address=NEWSTT)
+        return self.snapshot(step)
+
+    def snapshot(self, step):
         m = self.m
-        m.at_line(*WAITS, address=NEWSTT)
         ram = m.dump(OUT / f"{self.name}-{step}.bin")
         m.screenshot(str(OUT / f"{self.name}-{step}"))
         line = int.from_bytes(ram[57:59], "little")
         text = window(ram)
         self.stops.append((line, text, ram))
         return line, text
+
+    def visit_town(self):
+        """Sell a pair of cannon, visit the governor and return to the menu."""
+        m = self.m
+        self.settle()
+        m.wait_frames(20)
+        for _ in range(2):
+            self.hold(DOWN, 8)
+            m.wait_frames(20)
+        self.fire()
+        m.until(SHOP_MOVE)
+        # The joystick is read with Y=0. Only supply input at the two
+        # reads in the merchant routine; leave the IRQ handler alone.
+        for pc in (SHOP_MOVE, SHOP_FIRE):
+            assert m.memory(pc-3, pc-1) == b"\xb9\x00\xdc"
+        line, text = self.snapshot(len(self.stops))
+        assert line == 12970 and "TRANSFER CARGO" in text, text
+        assert "GOLD 2000 PCS" in text and "CANNON 8 0" in text and "HOLD: 22 TONS" in text
+        for value in (0x7b, 0x77):       # left, release, right, release
+            m.set_register("a", value)
+            m.until(SHOP_MOVE, skip=2)
+        line, text = self.snapshot(len(self.stops))
+        assert line == 12970 and "GOLD 2050 PCS" in text, text
+        assert "CANNON 6 2" in text and "HOLD: 23 TONS" in text, text
+        m.until(SHOP_FIRE)
+        m.set_register("a", 0x6f)
+        line, text = self.stop(len(self.stops))
+        assert line == 8090 and TOWN in text and "GOLD 2050 PCS" in text, text
+        self.react(line, text)
+        line, text = self.stop(len(self.stops))
+        assert "MY DEAR MR. HAWKINS" in text and "PRESS TRIGGER TO CONTINUE" in text, text
+        self.react(line, text)
+        line, text = self.stop(len(self.stops))
+        assert line == 8090 and TOWN in text and "VISIT THE GOVERNOR" in text, text
 
     def react(self, line, text):
         m = self.m
@@ -233,6 +271,9 @@ class Session:
                                        f"{self.question} with {self.answer}")
                 if TOWN in text:
                     self.reached_town = True
+                    self.arrival = step
+                    self.arrival_cycles = m.spent["active"]
+                    self.visit_town()
                     break
                 if step and "WELCOME TO" in text and TITLE in text:
                     break       # a lost duel sends an unknown back to the title
@@ -287,17 +328,21 @@ def compare(limit=30):
                 (OUT / f"{name}-{step}-screen.txt").write_text("\n".join(screen(ram)))
             raise AssertionError(f"step {step}: {len(bad)} unexpected RAM differences at "
                                  + " ".join(f"{lo:04x}-{hi:04x}" for lo, hi in ranges(bad)[:12]))
-    active = [(session.m.spent["active"]) for session in (stock, native)]
+    assert stock.arrival == native.arrival
+    active = [session.arrival_cycles for session in (stock, native)]
     counts = {key: len(values) for key, values in stock.samples.items()}
-    town = re.search(r"[A-Z][A-Z ]+$", stock.stops[-1][1].split(" IS BUSTLING")[0].rstrip())[0]
+    town = re.search(r"[A-Z][A-Z ]+$", stock.stops[stock.arrival][1].split(" IS BUSTLING")[0].rstrip())[0]
     print(f"Pirates! (original two-disk release): stock and native identical at "
-          f"{len(stock.stops)} stops, from the title to the town of {town}")
+          f"{len(stock.stops)} stops, including the merchant and governor in {town}")
     print(f"  replayed inputs: {counts.get('rnd', 0)} RND(0), {counts['jiffy']} PEEK(162), "
           f"{sum(counts.get(f'{address:04x}', 0) for address in OSC3)} SID oscillator reads")
     # From power-on to the town, without the frames the driver waits on purpose.
     # Most of it is the intro and loading from the emulated drive.
     print(f"  emulated time from power-on to the town: stock {active[0] / PAL_HZ:.2f}s  "
           f"native {active[1] / PAL_HZ:.2f}s  {active[0] / active[1]:.3f}x")
+    total = [session.m.spent["active"] for session in (stock, native)]
+    print(f"  including visits in town: stock {total[0] / PAL_HZ:.2f}s  "
+          f"native {total[1] / PAL_HZ:.2f}s  {total[0] / total[1]:.3f}x")
 
 
 def attempt(limit):
@@ -312,10 +357,11 @@ def attempt(limit):
 
 
 if __name__ == "__main__":
-    missing = [name for name, digest in DISKS.items()
-               if not (FOLDER / name).exists() or sha256((FOLDER / name).read_bytes()).hexdigest() != digest]
-    if missing:
-        print("skipped: put the original disk images " + ", ".join(missing)
+    if not any((FOLDER / name).exists() for name in DISKS):
+        print("skipped: put the original disk images " + ", ".join(DISKS)
               + " into " + str(FOLDER))
         sys.exit(0)
+    for name, digest in DISKS.items():
+        if not (FOLDER / name).is_file() or sha256((FOLDER / name).read_bytes()).hexdigest() != digest:
+            raise SystemExit(f"Missing or unexpected disk image: {FOLDER / name}")
     attempt(int(sys.argv[1]) if len(sys.argv) > 1 else 30)

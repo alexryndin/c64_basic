@@ -272,9 +272,9 @@ class Machine:
         self.arm(address, skip=skip, idle=idle)
         return self.run()
 
-    def until_any(self, addresses):
-        """Run until the first of these addresses; return (address, output)."""
-        self.arm(addresses=addresses)
+    def until_any(self, addresses, skip=0):
+        """Stop at any address, ignoring `skip` hits of the first address only."""
+        self.arm(addresses=addresses, skip=skip)
         out = self.run()
         return int(STOP.search(out)[2], 16), out
 

@@ -287,19 +287,35 @@ def editor():
     rng = Random(6410)
     keys = [13, 145, 20, 148, 18, 19, 17, 29, 157]
     sequence = [rng.choice(keys + [rng.randrange(256) for _ in range(5)]) for _ in range(10000)]
-    for inputs in (range(256), sequence):
+    for base, entry, inputs in [(0x0400, "prt", range(256)), (0x0400, "prt", sequence),
+                                (0x4400, 0xffd2, sequence), (0x8000, 0xffd2, sequence),
+                                (0xcc00, 0xffd2, sequence)]:
         machines = Machine(""), Machine("native")
         for machine in machines:
-            machine.call("cint")
+            # py65 does not run the reset sequence. With HIBASE left at zero
+            # CINT clears the zero page and overwrites HIBASE with a space,
+            # quietly moving output to $2000 instead of the tested screen.
+            m = machine.memory
+            m[0x288] = base >> 8
+            assert machine.call("cint") is None
+            assert m[base:base+1000] == b" " * 1000 and m[0x288] == base >> 8
+            assert machine.call(0xff8a) is None  # RESTOR: install the CHROUT vector
+            m[0x9a] = 3                         # default output device: screen
         for i, char in enumerate(inputs):
+            x, y = rng.randbytes(2)
+            registers = []
             for machine in machines:
-                machine.cpu.a = char
-                machine.call("prt")
-            for lo, hi in [(0x400, 0x7e8), (0xd800, 0xdbe8), (0xc6, 0xf5),
+                cpu = machine.cpu
+                cpu.a, cpu.x, cpu.y, cpu.p = char, x, y, 0x30 | (i & 1)
+                assert machine.call(entry) is None
+                registers.append((cpu.a, cpu.x, cpu.y, cpu.p & 1))
+            if entry == 0xffd2:
+                assert registers[0] == registers[1], (hex(base), i, char, registers)
+            for lo, hi in [(base, base+1024), (0xd800, 0xdbe8), (0xc6, 0xf5),
                            (0x286, 0x28c), (0xd000, 0xd030)]:
                 expected, actual = (machine.memory[lo:hi] for machine in machines)
-                assert expected == actual, (i, char, hex(lo))
-    print("All PETSCII bytes and 10000 mixed editor operations OK")
+                assert expected == actual, (hex(base), i, char, hex(lo))
+    print("All PETSCII bytes, 10000 PRT operations and 30000 CHROUT calls on relocated screens OK")
 
 
 def memory_moves():

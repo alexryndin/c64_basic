@@ -100,6 +100,38 @@ def serial_disk():
     print("IEC: sequential file, status, VERIFY and missing file OK")
 
 
+def disk_exchange():
+    """Cross sector boundaries and switch between two open IEC devices."""
+    for writer, reader in (("", "native"), ("native", "")):
+        disks = [workspace / f"drive{unit}-{writer}.d64" for unit in (8, 9)]
+        for disk in disks:
+            subprocess.run(["c1541", "-format", "test,03", "d64", disk],
+                           check=True, stdout=subprocess.DEVNULL)
+        args = dict(disk=disks[0], extra_args=["+trapdevice8", "-drive8truedrive"],
+                    cycle_limit=120000000)
+        _, screen = run('10 OPEN 3,8,3,"CROSS,S,W"\n'
+                        '20 FOR I=0 TO 511:PRINT#3,CHR$(I AND 255);:NEXT:CLOSE3\nRUN\n',
+                        extension=writer, **args)
+        assert "ERROR" not in screen, screen
+        # GET# represents a zero byte as an empty string. Save ST immediately
+        # after each byte so that EOI must occur on the very last one.
+        ram, screen = run('10 OPEN 4,8,4,"CROSS,S,R"\n'
+                          '20 FOR I=0 TO 511:GET#4,A$:S=ST:IF S AND I<511 THEN STOP\n'
+                          '30 POKE 49152+I,ASC(A$+CHR$(0)):NEXT\n'
+                          '40 CLOSE4:PRINT S;I\nRUN\n', extension=reader, **args)
+        assert "RUN 64 512 READY." in " ".join(screen.split()), screen
+        assert ram[0xc000:0xc200] == bytes(range(256))*2
+        args["extra_args"] += ["-drive9type", "1541", "+trapdevice9", "-drive9truedrive",
+                               "-9", str(disks[1])]
+        _, screen = run('10 OPEN 3,8,3,"ONE,S,W":OPEN 4,9,4,"TWO,S,W"\n'
+                        '20 PRINT#3,"DEVICE8":PRINT#4,"DEVICE9":CLOSE4:CLOSE3\n'
+                        '30 OPEN 3,8,3,"ONE,S,R":OPEN 4,9,4,"TWO,S,R"\n'
+                        '40 INPUT#4,B$:INPUT#3,A$:CLOSE3:CLOSE4:PRINT A$;B$\nRUN\n',
+                        extension=reader, **args)
+        assert "RUN DEVICE8DEVICE9 READY." in " ".join(screen.split()), screen
+    print("IEC: all 256 bytes across sectors in both directions, EOI and two 1541 drives OK")
+
+
 def rs232():
     # KERNAL 901227-03 leaves RINONE ($a9) unset on the first OPEN.
     # Arm the start-bit check explicitly, just as on the stock ROM.
@@ -149,6 +181,7 @@ RUN
 
 if __name__ == "__main__":
     serial_disk()
+    disk_exchange()
     tape_prompts()
     tape_round_trip()
     rs232()

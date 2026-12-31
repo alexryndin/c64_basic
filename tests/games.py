@@ -92,6 +92,14 @@ class Step:
     commands: tuple = ()
     # Stop only when BASIC line `line` is current, instead of counting hits.
     at_line: bool = False
+    # Joystick input for a BASIC PEEK: (port, pressed bits).
+    joystick: tuple = ()
+
+
+def stick(line, port, buttons, text=""):
+    """Supply active-low joystick bits at the result of a specific PEEK."""
+    assert port in (1, 2) and 0 <= buttons < 32
+    return Step("getcon", line, text=text, at_line=True, joystick=(port, buttons))
 
 
 def sellit():
@@ -202,6 +210,8 @@ def replay(rom, image, steps, samples=None, boot=None, limit=183):
                 commands.append(f"until {rnd:04x}")
                 commands.append("m 0062 0065" if not rom else "> 0062 " + next(reads))
         pc = symbol(rom, step.routine)
+        if step.joystick:
+            pc += 2  # after LDA (POKER),Y and before TAY
         if step.at_line:
             commands += [f"break {pc:04x} if (@ram:$39 == ${step.line & 255:02x}) "
                          f"&& (@ram:$3a == ${step.line >> 8:02x})", "x", "delete 1"]
@@ -213,6 +223,8 @@ def replay(rom, image, steps, samples=None, boot=None, limit=183):
         dump.unlink(missing_ok=True)
         dumps.append(dump)
         commands += ["stopwatch", f'bsave "{dump}" 0 0000 ffff']
+        if step.joystick:
+            commands.append(f"r a = ${255 - step.joystick[1]:02x}")
         commands.extend(keyboard(step.keys, loop))
         commands.extend(step.commands)
     script.write_text("\n".join(commands + ["quit", ""]))
@@ -245,6 +257,9 @@ def replay(rom, image, steps, samples=None, boot=None, limit=183):
         line = int.from_bytes(ram[57:59], "little")
         screen = display(ram)
         assert line == step.line and step.text in screen, (rom, step, line, screen)
+        if step.joystick:
+            port, _ = step.joystick
+            assert int.from_bytes(ram[0x14:0x16], "little") == 0xdc02 - port, (rom, step)
     if image.stem == "blackjack":
         assert re.search(r"SAM (VINTO 110|PERSO 90)", display(ram)), display(ram)
     if image.stem == "briscola":

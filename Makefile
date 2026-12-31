@@ -6,14 +6,14 @@ VICE := /usr/share/vice/C64
 
 .PHONY: all bootstrap original prototype size test test-quick run compact cartridge demo native test-native run-native
 .PHONY: benchmark bench-baseline test-games test-pirates test-listings test-replay
-.PHONY: test-differential test-colour
+.PHONY: test-differential test-colour test-ntsc test-stress
 .DELETE_ON_ERROR:
 all: native prototype cartridge size
 
 # Share one ROM build and serialize the suites even under make -j. The
 # games share downloads and the listings runner starts its own VICE pool.
 .NOTPARALLEL: test
-test: test-quick demo test-differential benchmark test-games test-replay test-colour test-listings test-pirates
+test: test-quick demo test-ntsc test-differential benchmark test-games test-replay test-colour test-listings test-pirates test-stress
 	@echo "All scheduled suites finished. See the benchmark's slowest workloads, listing counts and Pirates! status above."
 
 # Minutes: every build in VICE plus direct comparisons with the stock ROMs.
@@ -27,6 +27,11 @@ build/py65/py65-1.2.0.dist-info/METADATA: | build
 
 test-differential: native build/py65/py65-1.2.0.dist-info/METADATA
 	PYTHONPATH=build/py65 python3 -u tests/differential.py
+
+test-stress: native cartridge prototype build/py65/py65-1.2.0.dist-info/METADATA
+	PYTHONPATH=build/py65 python3 -u tests/stress_math.py
+	python3 -u tests/generated.py --count 128 --jobs 8
+	python3 -u tests/generated_asm.py --count 32 --jobs 8
 
 test-colour: native
 	python3 -u tests/corpus/known-skyscrape-colour.py --check
@@ -74,6 +79,7 @@ test-pirates: native
 
 # Downloads two archives of type-in listings from books and magazines.
 test-listings: native
+	python3 tests/check_listings.py
 	python3 -u tests/listings.py
 
 # Replays the community scenarios in tests/corpus/ (downloads their sources).
@@ -86,6 +92,11 @@ test-native: native
 	python3 -u tests/exports.py native
 	python3 -u tests/compat.py
 	python3 -u tests/peripherals.py
+
+test-ntsc: native
+	C64_TEST_VIDEO=ntsc python3 -u tests/compat.py
+	C64_TEST_VIDEO=ntsc python3 -u tests/peripherals.py
+	C64_TEST_VIDEO=ntsc python3 -u tests/exports.py native
 
 build/rom.inc: build/rom.lbl tools/symbols.py
 	python3 tools/symbols.py > $@.tmp

@@ -31,19 +31,29 @@ if __name__ == "__main__":
     # Arguments select programs by file name, e.g. `hangman castle`.
     words = sys.argv[1:]
     print("PAL, VICE x64sc:             stock     native    speed")
-    failures = 0
+    failures = scheduled = 0
+    unmatched = set(words)
     for path in sorted((HERE / "corpus").glob("*.py")):
         # Colour RAM's open-bus bits depend on VIC-II timing.
         if path.stem in ("convert", "__init__", "known-skyscrape-colour"):
             continue
         if words and not any(word in path.stem for word in words):
             continue
+        unmatched.difference_update(word for word in words if word in path.stem)
         module = importlib.import_module(path.stem)
+        if not module.TESTS:
+            raise SystemExit(f"No scenarios in {path.name}")
+        scheduled += len(module.TESTS)
         try:
-            run(getattr(module, "TESTS", []))
+            run(module.TESTS)
         except (AssertionError, RuntimeError) as error:
             failures += 1
             print(f"FAILED in {path.name}: {str(error)[:300]}", flush=True)
         for text in getattr(module, "KNOWN", []):
             print(f"known difference, not run here: {path.stem}: {text}")
+    if unmatched:
+        raise SystemExit(f"No matching programs: {', '.join(sorted(unmatched))}")
+    # 47 entries, including one that exercises five compiled MOSpeed games.
+    if not scheduled or (not words and scheduled < 47):
+        raise SystemExit(f"Only {scheduled} scenario entries selected")
     sys.exit(1 if failures else 0)

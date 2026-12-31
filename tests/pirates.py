@@ -4,7 +4,8 @@ The original two-disk release is a 32 KB BASIC program with machine-code
 support routines; its text-window interpreter runs inside the BASIC
 interpreter. This plays the game from the title through the copy-protection
 question into the first town, then trades with a merchant and visits the
-governor. Compare game state on the two ROM pairs at every input wait.
+governor. Leave port, sail to the first information menu and compare the
+ship's progress and both video buffers.
 
 Record the CIA timers read by RND(0), the SID's third oscillator and the
 jiffy clock read by PEEK(162) on stock and replay them on the native machine.
@@ -38,8 +39,9 @@ WAITS = (8090, 1905, 2991, 1420)
 OSC3 = (0x9758, 0x97EF, 0xA6C1)
 JOYSTICK, ENABLED = 0x9710, 0x960F      # the game's joystick read; non-zero while it reads
 CURSOR = 0x9610                          # cursor sprite position, zero once a choice was taken
-# The merchant polls port 2 directly, separately for the fire button and direction.
-SHOP_FIRE, SHOP_MOVE = 0xA654, 0xA664    # just after LDA $DC00,Y
+# The merchant and navigation routines poll port 2 for fire and direction.
+BUTTON, MOVE = 0xA654, 0xA664             # just after LDA $DC00,Y
+TILE = 0x9CE7                            # LDA ($6D),Y completed, before AND #3
 NEWSTT = 0xA7AE                         # start of a BASIC statement, the same on both ROM pairs
 TITLE, TOWN = "START A NEW CAREER", "IS BUSTLING"
 
@@ -58,10 +60,8 @@ DATES = {
                            PUERTO=(11, 1), CARTAGENA=(12, 1)),
 }
 
-# RAM that legitimately differs between the ROM pairs. In the zero page only
-# the memory pointers $2B-$3A (program, variables, arrays, strings) matter:
-# the rest is interpreter scratch, conversion vectors into the ROM, the clock,
-# port registers and the game's own bytes. Everything else must be identical.
+# Outside these areas compare RAM byte for byte. At sea the game uses KERNAL
+# as tile data; check those characters against each ROM in chart_regions().
 IGNORE = [
     (0x0000, 0x002A, "zero page scratch; the conversion vectors are checked below"),
     (0x003B, 0x00FF, "zero page scratch, the jiffy clock and the game's own bytes"),
@@ -126,30 +126,34 @@ class Session:
         self.stops.append((line, text, ram))
         return line, text
 
-    def visit_town(self):
-        """Sell a pair of cannon, visit the governor and return to the menu."""
+    def choose(self, down):
         m = self.m
         self.settle()
         m.wait_frames(20)
-        for _ in range(2):
+        for _ in range(down):
             self.hold(DOWN, 8)
             m.wait_frames(20)
         self.fire()
-        m.until(SHOP_MOVE)
+
+    def visit_town(self):
+        """Sell a pair of cannon, visit the governor and return to the menu."""
+        m = self.m
+        self.choose(2)
+        m.until(MOVE)
         # The joystick is read with Y=0. Only supply input at the two
         # reads in the merchant routine; leave the IRQ handler alone.
-        for pc in (SHOP_MOVE, SHOP_FIRE):
+        for pc in (MOVE, BUTTON):
             assert m.memory(pc-3, pc-1) == b"\xb9\x00\xdc"
         line, text = self.snapshot(len(self.stops))
         assert line == 12970 and "TRANSFER CARGO" in text, text
         assert "GOLD 2000 PCS" in text and "CANNON 8 0" in text and "HOLD: 22 TONS" in text
         for value in (0x7b, 0x77):       # left, release, right, release
             m.set_register("a", value)
-            m.until(SHOP_MOVE, skip=2)
+            m.until(MOVE, skip=2)
         line, text = self.snapshot(len(self.stops))
         assert line == 12970 and "GOLD 2050 PCS" in text, text
         assert "CANNON 6 2" in text and "HOLD: 23 TONS" in text, text
-        m.until(SHOP_FIRE)
+        m.until(BUTTON)
         m.set_register("a", 0x6f)
         line, text = self.stop(len(self.stops))
         assert line == 8090 and TOWN in text and "GOLD 2050 PCS" in text, text
@@ -159,6 +163,79 @@ class Session:
         self.react(line, text)
         line, text = self.stop(len(self.stops))
         assert line == 8090 and TOWN in text and "VISIT THE GOVERNOR" in text, text
+
+    def chart(self):
+        """Check the game's actual ROM reads while it draws a 44 x 28 map."""
+        m = self.m
+        rom = Path("build", self.rom, "kernal.bin").read_bytes()
+        tiles = {}
+        while True:
+            pc, out = m.until_any((TILE, BUTTON, NEWSTT))
+            if pc != TILE:
+                assert pc == BUTTON, out
+                break
+            # $9CE5-$9CED: four characters at a time, right to left.
+            y = int(re.search(r" Y:([0-9A-F]{2})", out)[1], 16)
+            assert y == 3 - len(tiles) % 4
+            if y == 3:
+                zp = m.memory(0x69, 0x6e)
+                dest = int.from_bytes(zp[:2], "little")
+                source = int.from_bytes(zp[4:], "little")
+                assert 0xf800 <= source <= 0xf8ff, hex(source)
+                # $9CF0-$9D05 can replace the first character at a seam.
+                edges = m.memory(0x9b91, 0x9ba2)
+                seam = edges[0] == edges[-1]
+            value = int(re.search(r" A:([0-9A-F]{2})", out)[1], 16)
+            assert value == rom[source + y - 0xe000], (self.name, hex(source + y), value)
+            assert dest + y not in tiles
+            tiles[dest + y] = (source + y, zp[2], not y and seam)
+        assert tiles.keys() == set(range(0x330, 0x800))
+        self.tiles = [tiles[i] for i in range(0x330, 0x800)]
+        self.map = bytes((base | 0x30 | int(bool(base & 16))) if seam else
+                         (base | (rom[src - 0xe000] & 3)) for src, base, seam in self.tiles)
+
+    def sail(self):
+        """Leave Port Royale and press fire on the twelfth navigation poll."""
+        self.choose(5)
+        m = self.m
+        m.at_line(5100, *WAITS)
+        assert m.line() == 5100
+        m.at_line(12970, address=symbol(self.rom, "csys"))
+        self.snapshot(len(self.stops))
+        self.chart()  # stopped immediately after the first read of the button
+        self.at_sea = len(self.stops)
+        for skip, position in ((0, 0x5384), (3, 0x53a4), (5, 0x53e6)):
+            m.until(BUTTON, skip=skip)
+            line, _ = self.snapshot(len(self.stops))
+            ram = self.stops[-1][2]
+            assert line == 12970 and int.from_bytes(ram[0x9f02:0x9f04], "little") == position
+        # Check that the VIC shows the buffer at $CC00 with the character
+        # set at $E000. Skip the moving raster and the collision latches.
+        m.cmd("bank io")
+        try:
+            vic = m.memory(0xd000, 0xd018)
+            assert m.memory(0xdd00, 0xdd00)[0] & 3 == 0 and vic[0x18] == 0x39
+            colours = m.memory(0xd020, 0xd02e) + m.memory(0xd800, 0xdbe7)
+            self.video = (vic[:0x11], vic[0x11] & 127, vic[0x15:], bytes(c & 15 for c in colours))
+        finally:
+            m.cmd("bank ram")
+        m.set_register("a", 0x6f)
+        line, text = self.stop(len(self.stops))
+        assert line == 8090 and "MAR 8, 1660." in text and "CONTINUE TRAVELS" in text, text
+
+    def chart_regions(self, step):
+        """The two screen buffers show adjacent 40-column slices of the map."""
+        frame = step - self.at_sea
+        if frame < 0:
+            return
+        if frame < 3:
+            yield 0x330, self.map
+        else:
+            # Back in BASIC, the menu has reused $0400 and restored the vectors.
+            yield 0x334, self.map[4:0xd0]
+        for screen, offset in ((0xe400, 90), (0xcc00, 91)):
+            if screen == 0xe400 or frame == 2:
+                yield screen, b"".join(self.map[i:i+40] for i in range(offset, offset+25*44, 44))
 
     def react(self, line, text):
         m = self.m
@@ -274,6 +351,8 @@ class Session:
                     self.arrival = step
                     self.arrival_cycles = m.spent["active"]
                     self.visit_town()
+                    self.town_cycles = m.spent["active"]
+                    self.sail()
                     break
                 if step and "WELCOME TO" in text and TITLE in text:
                     break       # a lost duel sends an unknown back to the title
@@ -313,8 +392,20 @@ def compare(limit=30):
     assert native.reached_town, "the native machine did not reach the town where stock did"
     native.m.check_replay()
     assert len(stock.stops) == len(native.stops), (len(stock.stops), len(native.stops))
+    assert stock.at_sea == native.at_sea and stock.tiles == native.tiles
+    assert stock.video == native.video, "navigation: sprites, VIC settings or colours differ"
     for step, ((line, text, left), (other, right_text, right)) in enumerate(zip(stock.stops, native.stops)):
         assert line == other, (step, line, other)
+        # Check both maps independently. Only substitute verified character
+        # codes in the comparison copy, never in the emulated machines.
+        if step >= stock.at_sea:
+            left = bytearray(left)
+            for session, ram in ((stock, left), (native, right)):
+                for start, data in session.chart_regions(step):
+                    region = slice(start, start+len(data))
+                    assert ram[region] == data, (session.name, step, hex(start))
+                    left[region] = data
+            text = window(left)
         if text != right_text:
             (OUT / "screens-diff.txt").write_text("\n".join(difflib.unified_diff(
                 screen(left), screen(right), "stock", "native", lineterm="", n=0)))
@@ -332,16 +423,22 @@ def compare(limit=30):
     active = [session.arrival_cycles for session in (stock, native)]
     counts = {key: len(values) for key, values in stock.samples.items()}
     town = re.search(r"[A-Z][A-Z ]+$", stock.stops[stock.arrival][1].split(" IS BUSTLING")[0].rstrip())[0]
-    print(f"Pirates! (original two-disk release): stock and native identical at "
-          f"{len(stock.stops)} stops, including the merchant and governor in {town}")
+    print(f"Pirates! (original two-disk release): {len(stock.stops)} stops checked "
+          f"through departure from {town} and the navigation menu")
+    screens = [s.stops[s.at_sea+2][2][0xcc00:0xcfe8] for s in (stock, native)]
+    print(f"  {len(stock.tiles)} verified KERNAL reads per machine; "
+          f"{sum(a != b for a, b in zip(*screens))}/1000 map characters differ as predicted")
     print(f"  replayed inputs: {counts.get('rnd', 0)} RND(0), {counts['jiffy']} PEEK(162), "
           f"{sum(counts.get(f'{address:04x}', 0) for address in OSC3)} SID oscillator reads")
     # From power-on to the town, without the frames the driver waits on purpose.
     # Most of it is the intro and loading from the emulated drive.
     print(f"  emulated time from power-on to the town: stock {active[0] / PAL_HZ:.2f}s  "
           f"native {active[1] / PAL_HZ:.2f}s  {active[0] / active[1]:.3f}x")
-    total = [session.m.spent["active"] for session in (stock, native)]
+    total = [session.town_cycles for session in (stock, native)]
     print(f"  including visits in town: stock {total[0] / PAL_HZ:.2f}s  "
+          f"native {total[1] / PAL_HZ:.2f}s  {total[0] / total[1]:.3f}x")
+    total = [session.m.spent["active"] for session in (stock, native)]
+    print(f"  including navigation: stock {total[0] / PAL_HZ:.2f}s  "
           f"native {total[1] / PAL_HZ:.2f}s  {total[0] / total[1]:.3f}x")
 
 

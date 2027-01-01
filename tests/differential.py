@@ -368,6 +368,63 @@ def editor_entries():
     print("Direct HOME, STUPT, VPAN, PANIC, LP2, LOOP3, DSPP, DSPP2 and SCOLOR calls match KERNAL 901227-03")
 
 
+def scroll():
+    """Direct SCROL calls, including two-row lines and the CTRL delay."""
+    rng = Random(59626)
+    count = 0
+    for base, first, last, carry, rows in product(
+            (0x0400, 0x4400, 0x8000, 0xcc00), (0, 1, 2), (1, 2), (0, 1), (0x7f, 0xff, 0xfb)):
+        text, colour, pointers = rng.randbytes(1024), rng.randbytes(1024), rng.randbytes(4)
+        results = []
+        for rom in ("", "native"):
+            machine = Machine(rom)
+            cpu, m = machine.cpu, machine.memory
+            m[0x288] = base >> 8
+            assert machine.call("cint") is None
+            m[base:base+1024] = text
+            m[0xd800:0xdc00] = colour
+            m[0xac:0xb0] = pointers
+            m[0xc6], m[0xc9], m[0xd6], m[0x2a5] = 3, 5, 23, 24
+            if first == 0:
+                # Brotquest's XAM2 copies KERNAL to RAM and changes the
+                # starting row to preserve the room title during a scroll.
+                m[0xe8f7] = 0
+            elif first == 2:
+                m[0xda] &= 127
+            if last == 2:
+                m[0xf1] &= 127
+            m[0xdc01] = rows
+            cpu.a, cpu.x, cpu.y, cpu.p = 65, 12, 10, 0x30 | carry
+            assert machine.call(0xe8ea) is None
+            assert m[0xac:0xb0] == pointers
+            moved = max(first, 1) * 40
+            top = 40 if first == 0 else 0
+            expected = text[:top] + text[top+moved:1000] + b" " * moved
+            assert m[base:base+1000] == expected, (rom, first, hex(base))
+            assert m[0xc6] == (0 if rows == 0xfb else 3)
+            results.append((cpu.a, cpu.x, cpu.y, cpu.p, m[0xc6:0xf5], m[0x2a5], m[0xdc00],
+                            m[base:base+1024], m[0xd800:0xdc00]))
+        assert results[0] == results[1], (hex(base), first, last, carry, rows)
+        count += 1
+    print(f"SCROL $E8EA: {count} screens, colours, line links and registers match KERNAL 901227-03")
+    # SETPNT normally sees rows 0..24. SYS59626 at HOME with a
+    # two-row first line can also leave the cursor at $FF.
+    for base, carry in product((4, 68, 128, 204), (0, 1)):
+        pair = Machine(""), Machine("native")
+        for machine in pair:
+            machine.memory[0x288] = base
+            assert machine.call("cint") is None
+        for row in range(256):
+            results = []
+            for machine in pair:
+                cpu = machine.cpu
+                cpu.a, cpu.x, cpu.y, cpu.p = 15, row, 18, 0x30 | carry
+                assert machine.call("setpnt") is None
+                results.append((machine.memory[0xd1:0xd3], cpu.a, cpu.x, cpu.y, cpu.p))
+            assert results[0] == results[1], (base, carry, row)
+    print("SETPNT: 2048 row offsets and register sets match KERNAL 901227-03")
+
+
 def memory_moves():
     # BLTU takes a new calling convention. Compare the entire overlapping
     # copy and its two neighbouring bytes with a Python slice assignment.
@@ -582,6 +639,7 @@ if __name__ == "__main__":
     relations()
     tokenizer()
     editor_entries()
+    scroll()
     editor()
     memory_moves()
     external_moves()

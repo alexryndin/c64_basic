@@ -892,13 +892,13 @@ def verify_kernal(symbols):
                  cint=0xe518, ioinit=0xfda3,
                  clsr=0xe544, nxtd=0xe566, stupt=0xe56c,
                  vpan=0xe59a, panic=0xe5a0, lp2=0xe5b4, loop3=0xe5cd,
-                 prt=0xe716, dspp=0xea13, dspp2=0xea1c, scolor=0xea24)
+                 prt=0xe716, scrol=0xe8ea, scro0=0xe8f6, dspp=0xea13, dspp2=0xea1c, scolor=0xea24)
     for label, address in fixed.items():
         assert symbols["." + label] == address, label
     stock = (root / "build/kernal.bin").read_bytes()
     native = (out / "kernal.bin").read_bytes()
-    # IEC, tape interrupt handlers, signature and hardware vectors.
-    for lo, hi in [(0xed09, 0xeebb), (0xf8e2, 0xfce2), (0xfff6, 0x10000)]:
+    # XAM2's scroll patch, IEC, tape interrupt handlers, signature and hardware vectors.
+    for lo, hi in [(0xe8f6, 0xe900), (0xed09, 0xeebb), (0xf8e2, 0xfce2), (0xfff6, 0x10000)]:
         region = slice(lo - 0xe000, hi - 0xe000)
         assert native[region] == stock[region], hex(lo)
     # Only the destinations of these direct JMPs may move.

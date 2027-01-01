@@ -1,14 +1,36 @@
 ; The screen is 40 columns wide, a logical line spans at most two rows.
-;@ chkbak dnline
+;@ nxt1 dnline
 ; Both WLOGIC (through DSPP) and cursor-right already have PNTR in Y.
 chkdwn cpy #llen-1
     beq dnline
     cpy #maxchr-1
     bne dwnbye
 
+;@ scrol setpnt
+; Keep SCROL at SYS 59626 (both Brotquest title programs).
+rowpointers jsr setpnt
+    jmp scolor
+setpnt
+    ; The stock table lookup leaves carry intact for STUPT and HOME.
+    php
+    cpx #nlines
+    bcc :+
+    ; A direct SCROL at HOME can wrap TBLX when row 0 is double.
+    ; V2 then reads past LDTB2 into the unchanged IEC code.
+    lda $ecf0,x
+    bcs :++
+:   txa
+    jsr rowoffset
+:   plp
+    sta pnt
+    lda ldtb1,x
+    and #3
+    ora hibase
+    sta pnt+1
+    rts
+
 ; Fold both directions of scrolling into one copy of the character,
 ; colour and line-continuation bit. SAL through EAH are consecutive.
-;@ scrol setpnt
 newlin ldx tblx
 bmt1 inx
     lda ldtb1,x
@@ -28,10 +50,13 @@ savescr ldy #3
     dey
     bpl :-
     bcc scroll_down
-scro0 dec tblx
+; XAM2 patches the LDX operand at $E8F7 to zero in its RAM copy
+; of KERNAL. INX then skips the top row holding the room title.
+scro0 ldx #$ff
+    dec tblx
     dec lsxp
     dec lintmp
-    ldx #0
+    inx
 scr10 txa
     tay
     iny
@@ -41,6 +66,7 @@ scr10 txa
     bne scr10
     jsr clrln
     lda ldtb1,x
+    tay                     ; stock SCROL returns the old last line link in Y
     ora #$80
     sta ldtb1,x
     lda ldtb1
@@ -59,13 +85,16 @@ mlp4 nop
     dey
     bne mlp4
     sty ndx
-mlp42 ldx tblx
-pulind ldy #0
+; Zero-page indexing wraps: $B0 + $FC ... $FF restores $AC ... $AF.
+; INX leaves the CTRL comparison's carry and the return value in Y intact.
+mlp42
+pulind ldx #$fc
 :   pla
-    sta sal,y
-    iny
-    cpy #4
+    sta sal+4,x
+    inx
     bne :-
+    ldx tblx
+    lda sal
     rts
 scroll_down ldx #nlines-1
 scd10 cpx lintmp
@@ -108,19 +137,6 @@ scd20 lda (sal),y
     rts
 
 ;@ setpnt clrln
-rowpointers jsr setpnt
-    jmp scolor
-setpnt txa
-    ; The stock table lookup leaves carry intact for STUPT and HOME.
-    php
-    jsr rowoffset
-    plp
-    sta pnt
-    lda ldtb1,x
-    and #3
-    ora hibase
-    sta pnt+1
-    rts
 rowoffset sta pnt
     asl
     asl
@@ -183,104 +199,15 @@ printable cmp #$60
 :   and #$3f
 :   jsr qtswc
     jmp nxt3
-control cmp #13
-    bne :+
-    jmp nxt1
-:   bit data
-    bmi shifted
-    ldx insrt
-    bne inverse
-    cmp #$14
-    bne :+
-    jmp delete
-:
-    ldx qtsw
-    bne inverse
-    cmp #$12
-    bne :+
-    sta rvs
-    jmp loop2
-:
-    cmp #$13
-    bne :+
-    jsr nxtd
-    bne doneprt
-:   cmp #$1d
-    beq right
-    cmp #$11
-    beq down
-colr1 jsr chkcol
-    jmp lower
-shifted ldx qtsw
-    bne graph
-    cmp #$14
-    bne :+
-    jmp insert
-:
-    ldx insrt
-    bne graph
-    cmp #$11
-    beq up
-    cmp #$12
-    beq reverseoff
-    cmp #$1d
-    beq left
-    cmp #$13
-    bne :+
-    jsr clsr
-    bne doneprt
-:   ora #$80
-    bne colr1
-graph ora #$40
-inverse jmp nc3
 
-right jsr chkdwn
-    cpy lnmx
-    bcs wrap
-    inc pntr
-    bne doneprt
-wrap jsr wlog10
-    beq doneprt
-down tya
-    adc #llen-1
-    cmp lnmx
-    bcc downone
-    beq downone
-:   sbc #llen
-    bcs :-
-    adc #llen
-    sta pntr
+; Keep RETURN, DELETE and INSERT within branch range of the dispatch.
+nxt1 ldx #0
+    stx insrt
+    stx rvs
+    stx qtsw
+    stx pntr
     jsr nxln
-    bne doneprt
-downone inc tblx
-    bne setpntr
-up ldx tblx
-    beq doneprt
-    dec tblx
-    tya
-    sec
-    sbc #llen
-    bcs setpntr
-    jsr stupt
-    bne doneprt
-reverseoff lda #0
-    sta rvs
-    .byte $2c
-setpntr sta pntr
-doneprt jmp loop2
-
-left jsr moveleft
     jmp loop2
-moveleft tya
-    beq previous
-    ; Y still holds PNTR. Only column 40 crosses a physical row.
-    cpy #llen
-    bne :+
-    dec tblx
-:   dey
-    sty pntr
-    rts
-previous jmp bkln
 delete tya
     bne :+
     jsr bkln
@@ -299,6 +226,32 @@ bk15 iny
     cpy lnmx
     bne bk15
     beq blank
+
+control cmp #13
+    beq nxt1
+    bit data
+    bmi shifted
+    ldx insrt
+    bne inverse
+    cmp #$14
+    beq delete
+    ldx qtsw
+    bne inverse
+    cmp #$12
+    bne :+
+    sta rvs
+    beq doneprt
+:
+    cmp #$13
+    bne :+
+    jsr nxtd
+    bne doneprt
+:   cmp #$1d
+    beq right
+    cmp #$11
+    beq down
+colr1 jsr chkcol
+    jmp lower
 insert ldy lnmx
     lda (pnt),y
     cmp #' '
@@ -327,6 +280,74 @@ blank lda #' '
     lda color
     sta (user),y
     jmp loop2
+left jsr moveleft
+doneprt jmp loop2
+graph ora #$40
+inverse jmp nc3
+
+shifted ldx qtsw
+    bne graph
+    cmp #$14
+    beq insert
+    ldx insrt
+    bne graph
+    cmp #$11
+    beq up
+    cmp #$12
+    beq reverseoff
+    cmp #$1d
+    beq left
+    cmp #$13
+    bne :+
+    jsr clsr
+    bne doneprt
+:   ora #$80
+    bne colr1
+
+right jsr chkdwn
+    cpy lnmx
+    bcs wrap
+    inc pntr
+    bne doneprt
+wrap jsr wlog10
+    beq doneprt
+down tya
+    adc #llen-1
+    cmp lnmx
+    bcc downone
+    beq downone
+:   sbc #llen
+    bcs :-
+    adc #llen
+    sta pntr
+    jsr nxln
+    bne doneprt
+downone inc tblx
+    jmp setpntr             ; also store the column when $FF wraps to row 0
+up ldx tblx
+    beq doneprt
+    dec tblx
+    tya
+    sec
+    sbc #llen
+    bcs setpntr
+    jsr stupt
+    bne doneprt
+reverseoff lda #0
+    sta rvs
+    .byte $2c
+setpntr sta pntr
+    jmp loop2
+moveleft tya
+    beq previous
+    ; Y still holds PNTR. Only column 40 crosses a physical row.
+    cpy #llen
+    bne :+
+    dec tblx
+:   dey
+    sty pntr
+    rts
+previous jmp bkln
 
 ;@ finput panic
 ; Finish VIC initialisation here so VPAN, PANIC and the keyboard loop

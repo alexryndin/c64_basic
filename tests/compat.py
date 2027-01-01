@@ -62,6 +62,14 @@ cases = [
     '10 A$=4\nRUN\n',
     '10 PRINT CHR$(147);TAB(4);"HI";SPC(3);"ABC"\n'
     '20 FOR I=1 TO 32:PRINT I;" HELLO":NEXT\nRUN\n',
+    # Both Brotquest loaders call SCROL by its KERNAL 901227-03 address.
+    '10 PRINT CHR$(147);"ONE":PRINT "TWO":SYS59626:PRINT "DONE"\nRUN\n',
+    # Scrolling a two-row line with the cursor at HOME wraps TBLX to $FF.
+    # Cursor up then looks up the row offset beyond the end of LDTB2.
+    *('10 PRINT CHR$(147);:FOR I=1 TO 41:PRINT "A";:NEXT:PRINT CHR$(19);\n'
+      '15 SYS59626:X=PEEK(214)\n'
+      f'20 PRINT CHR$({key});:A=PEEK(214):B=PEEK(209):C=PEEK(211)\n'
+      '30 PRINT CHR$(147);X;A;B;C\nRUN\n' for key in (145, 17)),
     '10 A=7:B=9:PRINT A>B;A<B;A=B;A<>B;A<=B;A>=B;A=B-2;A=7 AND B=9\n'
     '20 IF A<>B THEN PRINT "DIFFERENT"\nRUN\n',
     'PRINT 4=4;4<>4;4>0;4<0;"ABC"<"ABD";"AB">="ABC";"">""\n',

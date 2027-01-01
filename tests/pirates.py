@@ -5,7 +5,8 @@ support routines; its text-window interpreter runs inside the BASIC
 interpreter. This plays the game from the title through the copy-protection
 question into the first town, then trades with a merchant and visits the
 governor. Leave port, compare the ship's progress and both video buffers,
-then inspect the crew, the captain and the ship's log.
+then inspect the crew, the captain and the ship's log. Continue to the
+coast, land and search for treasure.
 
 Record the CIA timers read by RND(0), the SID's third oscillator and the
 jiffy clock read by PEEK(162) on stock and replay them on the native machine.
@@ -216,9 +217,30 @@ class Session:
             assert dest + y not in tiles
             tiles[dest + y] = (source + y, zp[2], not y and seam)
         assert tiles.keys() == set(range(0x330, 0x800))
-        self.tiles = [tiles[i] for i in range(0x330, 0x800)]
-        self.map = bytes((base | 0x30 | int(bool(base & 16))) if seam else
-                         (base | (rom[src - 0xe000] & 3)) for src, base, seam in self.tiles)
+        reads = [tiles[i] for i in range(0x330, 0x800)]
+        chart = bytes((base | 0x30 | int(bool(base & 16))) if seam else
+                      (base | (rom[src - 0xe000] & 3)) for src, base, seam in reads)
+        return reads, chart
+
+    def position(self, expected, on_land=False):
+        line, _ = self.snapshot(len(self.stops))
+        ram = self.stops[-1][2]
+        assert line == 12970 and int.from_bytes(ram[0x9f02:0x9f04], "little") == expected
+        assert ram[0x9f0a] == int(on_land) and ram[0x9613] == 1 and self.m.water
+        self.countdowns.append(self.m.countdown(ram[0x9616]))
+
+    def check_video(self, layout):
+        # Both screens use the character set at $E000. Skip the moving
+        # raster and collision latches.
+        m = self.m
+        m.cmd("bank io")
+        try:
+            vic = m.memory(0xd000, 0xd018)
+            assert m.memory(0xdd00, 0xdd00)[0] & 3 == 0 and vic[0x18] == layout
+            colours = m.memory(0xd020, 0xd02e) + m.memory(0xd800, 0xdbe7)
+            self.video.append((vic[:0x11], vic[0x11] & 127, vic[0x15:], bytes(c & 15 for c in colours)))
+        finally:
+            m.cmd("bank ram")
 
     def sail(self):
         """Leave Port Royale and press fire on the twelfth navigation poll."""
@@ -234,26 +256,14 @@ class Session:
         assert m.memory(INDIRECT-2, INDIRECT-1) == b"\xb1\x61"
         m.sources["indirect"] = INDIRECT
         m.conditions["indirect"] = "(@ram:$61 == $1b) && (@ram:$62 == $d4) && (Y == $00)"
-        self.chart()  # stopped immediately after the first read of the button
+        self.tiles, self.map = self.chart()  # first read of the button
         self.at_sea = len(self.stops)
         self.countdowns = []
+        self.video = []
         for skip, position in ((0, 0x5384), (3, 0x53a4), (5, 0x53e6)):
             m.until(BUTTON, skip=skip)
-            line, _ = self.snapshot(len(self.stops))
-            ram = self.stops[-1][2]
-            assert line == 12970 and int.from_bytes(ram[0x9f02:0x9f04], "little") == position
-            assert ram[0x9613] == 1 and m.water
-            self.countdowns.append(m.countdown(ram[0x9616]))
-        # Check that the VIC shows the buffer at $CC00 with the character
-        # set at $E000. Skip the moving raster and the collision latches.
-        m.cmd("bank io")
-        try:
-            vic = m.memory(0xd000, 0xd018)
-            assert m.memory(0xdd00, 0xdd00)[0] & 3 == 0 and vic[0x18] == 0x39
-            colours = m.memory(0xd020, 0xd02e) + m.memory(0xd800, 0xdbe7)
-            self.video = (vic[:0x11], vic[0x11] & 127, vic[0x15:], bytes(c & 15 for c in colours))
-        finally:
-            m.cmd("bank ram")
+            self.position(position)
+        self.check_video(0x39)
         m.set_register("a", 0x6f)
         line, text = self.stop(len(self.stops))
         assert line == 8090 and "MAR 8, 1660." in text and "CONTINUE TRAVELS" in text, text
@@ -281,21 +291,61 @@ class Session:
         assert line == 5100
         for _, _, ram in self.stops[self.at_sea+3:]:
             assert ram[0x9f02:0x9f04] == b"\xe6\x53"
+            assert ram[0x9613] == 0 and ram[0x960d] == 0
+        self.report_cycles = self.m.spent["active"]
+
+    def land(self):
+        """Resume sailing, cross the chart boundary and go ashore."""
+        m = self.m
+        m.at_line(12970, address=symbol(self.rom, "csys"))
+        m.water = None  # disabled and cleared while displaying the reports
+        self.resumed = len(self.stops)
+        reads, chart = self.chart()
+        assert reads == self.tiles and chart == self.map
+        self.position(0x53f1)
+        self.check_video(0x99)
+        pc, _ = m.until_any((BUTTON, TILE, NEWSTT))
+        assert pc == BUTTON
+        self.position(0x53fc)
+        self.check_video(0x99)
+        self.shore_tiles, self.shore = self.chart()
+        for i in range(0, len(self.map), 44):
+            assert self.shore[i:i+40] == self.map[i+4:i+44]
+        self.position(0x5407, on_land=True)
+        self.check_video(0x39)
+        m.set_register("a", 0x6f)
+        for choice, expected in ((7, ("MAR 10, 1660.", "SEARCH")),
+                                 (0, ("AFTER THREE DAYS OF", "FRUITLESS DIGGING", "TREASURE HERE.")),
+                                 (None, ("MAR 13, 1660.", "SEARCH"))):
+            line, text = self.stop(len(self.stops))
+            ram = self.stops[-1][2]
+            assert line == 8090 and all(item in text for item in expected), text
+            assert ram[0x9f02:0x9f04] == b"\x07\x54" and ram[0x9f0a] == 1
+            assert ram[0x9613] == 0 and ram[0x960d] == 0
+            if choice is not None:
+                self.choose(choice)
 
     def sea_regions(self, step):
         """Predict the animation counter, map and adjacent 40-column screens."""
-        frame = step - self.at_sea
+        resumed = step >= self.resumed
+        frame = step - (self.resumed if resumed else self.at_sea)
         if frame < 0:
             return
+        chart = self.shore if resumed and frame >= 2 else self.map
         if frame < 3:
-            yield 0x960d, bytes([self.countdowns[frame]])
-            yield 0x330, self.map
+            yield 0x960d, bytes([self.countdowns[frame + (3 if resumed else 0)]])
+            yield 0x330, chart
         else:
             # Back in BASIC, the menu has reused $0400 and restored the vectors.
-            yield 0x334, self.map[4:0xd0]
-        for screen, offset in ((0xe400, 90), (0xcc00, 91)):
-            if screen == 0xe400 or frame == 2:
-                yield screen, b"".join(self.map[i:i+40] for i in range(offset, offset+25*44, 44))
+            yield 0x334, chart[4:0xd0]
+
+        def view(data, offset):
+            return b"".join(data[i:i+40] for i in range(offset, offset+25*44, 44))
+
+        # $E400 retains the previous view after the chart shifts east.
+        yield 0xe400, view(self.map, 91 if resumed else 90)
+        if frame == 2:
+            yield 0xcc00, view(chart, 88 if resumed else 91)
 
     def react(self, line, text):
         m = self.m
@@ -414,6 +464,7 @@ class Session:
                     self.town_cycles = m.spent["active"]
                     self.sail()
                     self.reports()
+                    self.land()
                     break
                 if step and "WELCOME TO" in text and TITLE in text:
                     break       # a lost duel sends an unknown back to the title
@@ -452,9 +503,10 @@ def compare(limit=30):
     native.play(limit, verbose=False)
     assert native.reached_town, "the native machine did not reach the town where stock did"
     native.m.check_replay()
-    assert len(stock.samples["indirect"]) == 12
+    assert len(stock.samples["indirect"]) == 14
     assert len(stock.stops) == len(native.stops), (len(stock.stops), len(native.stops))
     assert stock.at_sea == native.at_sea and stock.tiles == native.tiles
+    assert stock.resumed == native.resumed and stock.shore_tiles == native.shore_tiles
     assert stock.video == native.video, "navigation: sprites, VIC settings or colours differ"
     for step, ((line, text, left), (other, right_text, right)) in enumerate(zip(stock.stops, native.stops)):
         assert line == other, (step, line, other)
@@ -486,10 +538,10 @@ def compare(limit=30):
     counts = {key: len(values) for key, values in stock.samples.items()}
     town = re.search(r"[A-Z][A-Z ]+$", stock.stops[stock.arrival][1].split(" IS BUSTLING")[0].rstrip())[0]
     print(f"Pirates! (original two-disk release): {len(stock.stops)} stops checked "
-          f"through departure from {town}, three reports and CONTINUE TRAVELS")
+          f"through departure from {town}, three reports, landing and SEARCH")
     screens = [s.stops[s.at_sea+2][2][0xcc00:0xcfe8] for s in (stock, native)]
-    print(f"  {len(stock.tiles)} verified KERNAL reads per machine; "
-          f"{sum(a != b for a, b in zip(*screens))}/1000 map characters differ as predicted")
+    print(f"  {2*len(stock.tiles)+len(stock.shore_tiles)} verified KERNAL reads per machine; "
+          f"{sum(a != b for a, b in zip(*screens))}/1000 initial map characters differ as predicted")
     print(f"  verified water animation counters: stock {stock.countdowns}, native {native.countdowns}")
     print(f"  replayed inputs: {counts.get('rnd', 0)} RND(0), {counts['jiffy']} PEEK(162), "
           f"{sum(counts.get(f'{address:04x}', 0) for address in OSC3)} direct and "
@@ -504,8 +556,11 @@ def compare(limit=30):
     total = [session.navigation_cycles for session in (stock, native)]
     print(f"  including navigation: stock {total[0] / PAL_HZ:.2f}s  "
           f"native {total[1] / PAL_HZ:.2f}s  {total[0] / total[1]:.3f}x")
-    total = [session.m.spent["active"] for session in (stock, native)]
+    total = [session.report_cycles for session in (stock, native)]
     print(f"  including reports: stock {total[0] / PAL_HZ:.2f}s  "
+          f"native {total[1] / PAL_HZ:.2f}s  {total[0] / total[1]:.3f}x")
+    total = [session.m.spent["active"] for session in (stock, native)]
+    print(f"  including landing and search: stock {total[0] / PAL_HZ:.2f}s  "
           f"native {total[1] / PAL_HZ:.2f}s  {total[0] / total[1]:.3f}x")
 
 

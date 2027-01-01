@@ -37,6 +37,7 @@ FIRE, DOWN = 0xEF, 0xFD                  # joystick values after "ORA $DC00"
 WAITS = (8090, 1905, 2991, 1420)
 # Instructions that follow each "LDA $D41B" in the game's machine code.
 OSC3 = (0x9758, 0x97EF, 0xA6C1)
+INDIRECT = 0xA72A                       # after LDA ($61),Y in the game's PEEK routine
 JOYSTICK, ENABLED = 0x9710, 0x960F      # the game's joystick read; non-zero while it reads
 CURSOR = 0x9610                          # cursor sprite position, zero once a choice was taken
 # The merchant and navigation routines poll port 2 for fire and direction.
@@ -227,6 +228,12 @@ class Session:
         assert m.line() == 5100
         m.at_line(12970, address=symbol(self.rom, "csys"))
         self.snapshot(len(self.stops))
+        # Navigation also reads OSC3 through a pointer. A different byte can
+        # trigger a sound effect which resets the IRQ frame counter at $982E.
+        # Leave every other use of this general memory read untouched.
+        assert m.memory(INDIRECT-2, INDIRECT-1) == b"\xb1\x61"
+        m.sources["indirect"] = INDIRECT
+        m.conditions["indirect"] = "(@ram:$61 == $1b) && (@ram:$62 == $d4) && (Y == $00)"
         self.chart()  # stopped immediately after the first read of the button
         self.at_sea = len(self.stops)
         self.countdowns = []
@@ -420,6 +427,7 @@ def compare(limit=30):
     native.play(limit, verbose=False)
     assert native.reached_town, "the native machine did not reach the town where stock did"
     native.m.check_replay()
+    assert len(stock.samples["indirect"]) == 12
     assert len(stock.stops) == len(native.stops), (len(stock.stops), len(native.stops))
     assert stock.at_sea == native.at_sea and stock.tiles == native.tiles
     assert stock.video == native.video, "navigation: sprites, VIC settings or colours differ"
@@ -459,7 +467,8 @@ def compare(limit=30):
           f"{sum(a != b for a, b in zip(*screens))}/1000 map characters differ as predicted")
     print(f"  verified water animation counters: stock {stock.countdowns}, native {native.countdowns}")
     print(f"  replayed inputs: {counts.get('rnd', 0)} RND(0), {counts['jiffy']} PEEK(162), "
-          f"{sum(counts.get(f'{address:04x}', 0) for address in OSC3)} SID oscillator reads")
+          f"{sum(counts.get(f'{address:04x}', 0) for address in OSC3)} direct and "
+          f"{counts['indirect']} indirect SID oscillator reads")
     # From power-on to the town, without the frames the driver waits on purpose.
     # Most of it is the intro and loading from the emulated drive.
     print(f"  emulated time from power-on to the town: stock {active[0] / PAL_HZ:.2f}s  "

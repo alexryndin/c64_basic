@@ -84,6 +84,7 @@ test-listings: native
 
 # Replays the community scenarios in tests/corpus/ (downloads their sources).
 test-replay: native
+	python3 tests/check_monitor.py
 	python3 -u tests/replay.py
 
 test-native: native

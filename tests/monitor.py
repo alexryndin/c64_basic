@@ -134,25 +134,27 @@ class Machine:
             os.write(self.master, b"x\n")
             out = self.wait_prompt(timeout).decode("latin-1")
             self.commands.append("x")
-            found = CYCLES.search(out)
-            if found:
-                now = int(found[1])
-                self.spent["idle" if self.waiting else "active"] += now - self.cycles
-                self.cycles = now
-            hits = STOP.findall(out)
+            hits = list(STOP.finditer(out))
             if not hits:
                 if "cycle limit" in out:
                     raise CycleLimit(out[-600:])
                 if "JAM" in out:
                     raise RuntimeError(out[-600:])
                 continue
-            address = int(hits[0][1], 16)
-            name = self.random_name(address)
-            if name:
-                self.sample(name, address, out)
-                continue
             if len(hits) != 1:
                 raise RuntimeError(f"ambiguous stop:\n{out[-500:]}")
+            # Each preceding trace has its own register dump and cycle count.
+            # Keep those for callers that inspect the trace, but sample only
+            # the instruction where execution actually stopped.
+            stop = out[hits[0].start():]
+            now = int(CYCLES.search(stop)[1])
+            self.spent["idle" if self.waiting else "active"] += now - self.cycles
+            self.cycles = now
+            address = int(hits[0][2], 16)
+            name = self.random_name(address)
+            if name:
+                self.sample(name, address, stop)
+                continue
             return out
 
     def random_name(self, address):

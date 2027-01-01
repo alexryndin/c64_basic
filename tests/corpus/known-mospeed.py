@@ -6,6 +6,7 @@ The runtime calls BASIC routines including MOVFM, STOREFAC, GIVAYF and
 the second halves of GETTIM and READCLOCK.
 """
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -17,6 +18,10 @@ from vice import workspace  # noqa: E402
 games.SOURCES["board-kidelyneen.d64"] = (
     "EgonOlsen71/Kidelyneen/05a10bd1437f491b5555136e26f5c651945c0666/build/kidelyneen_AD.d64",
     "9a151c24619ddc49506f1cca53297c63a6f2c42185f803b091b2f77637eb3bfd")
+LOADER = "kidelyneen-loader.bas"
+games.SOURCES[LOADER] = (
+    "EgonOlsen71/Kidelyneen/05a10bd1437f491b5555136e26f5c651945c0666/basic/loader.bas",
+    "f2a56261aa791b4bd01d59fe1e125cdf331f4f0bfff9e47986de507c459ea0d8")
 games.SOURCES["board-c64games.d64"] = (
     "EgonOlsen71/c64games/9de1f2366adc52be25819de7f433e6f14d317a90/various_games.d64",
     "2f7b59fff0e6f80b7396d2a2efe888cedea43de39747119e377abbec24444a85")
@@ -80,8 +85,78 @@ def compare():
               f"{sum(map(len, samples.values()))} inputs replayed")
 
 
-TESTS = [compare]
+def load_game(rom, samples=None):
+    """Run the uncompiled loader and follow its keyboard queue into the game."""
+    image, _, stop, text = PROGRAMS[0]
+    disk = workspace / "kid.d64"
+    shutil.copyfile(games.source_file(image), disk)
+    subprocess.run(["c1541", disk, "-write", games.program(LOADER), "basicloader"],
+                   stdout=subprocess.DEVNULL, check=True)
+    # The disk's compiled loader normally unpacks a picture here. Supply a
+    # known bitmap, screen, colour RAM and background byte to the BASIC source.
+    pattern = bytes((17*i + i//17) & 255 for i in range(10001))
+    picture = workspace / "picture"
+    picture.write_bytes(pattern)
+    prefix = OUT / f"loader-{rom or 'stock'}"
+    states = []
+    with Machine(rom, disk=disk, keybuf='load"basicloader",8\\nrun\\n',
+                 limit=160, log=prefix.with_suffix(".log")) as m:
+        def capture():
+            m.cmd("bank io")
+            io = m.dump(f"{prefix}-{len(states)}.bin")
+            m.cmd("bank ram")
+            state = games.state(io, LOADER)
+            state["seed"] = io[0x8b:0x90]
+            state["keyboard"] = io[631:631+io[198]]
+            state["VIC"] = (io[0xd011] & 127, io[0xd016], io[0xd018], io[0xdd00] & 3)
+            states.append(state)
+            return io
+
+        if samples is not None:
+            m.replay = {key: iter(values) for key, values in samples.items()}
+        m.until(games.symbol(rom, "run"))
+        start = m.cycles
+        m.cmd(f'bload "{picture}" 0 6000')
+        m.at_line(90, address=games.symbol(rom, "csys"))
+        code = m.memory(0xc002, 0xc0a5)
+        for port in (0x7f, 0x6f):  # idle, then fire on joystick 2
+            m.at_line(110, address=games.symbol(rom, "getcon") + 2)
+            io = capture()
+            assert io[20:22] == b"\x00\xdc" and states[-1]["VIC"] == (0x3b, 0xd8, 0x1d, 3)
+            assert io[0x2000:0x3f40] == pattern[:8000]
+            assert io[1024:2024] == pattern[8000:9000]
+            colours = pattern[9000:10000] + b"\0" + pattern[-1:]
+            assert states[-1]["colour"] == bytes(c & 15 for c in colours)
+            m.set_register("a", port)
+        m.at_line(180, address=games.symbol(rom, "endcon"))
+        assert 'LOAD"KIDELYNEEN", 8 ,1' in games.display(capture())
+        assert states[-1]["keyboard"] == b"\rRUN:\r"
+        m.until(games.symbol(rom, "cload"))
+        assert not capture()[0xd011] & 0x20 and states[-1]["keyboard"] == b"RUN:\r"
+        m.until(games.symbol(rom, "run"))
+        assert capture()[198] == 0
+        m.sources["clock"] = 0xaf87  # PACKCLOCK after RDTIM
+        m.registers["clock"] = ("a", "x", "y")
+        m.until(stop)
+        assert m.memory(stop, stop+2) == b"\x20\xe4\xff"
+        assert text in games.display(capture())
+        m.check_replay()
+        return (code, states), m.samples, m.cycles - start
+
+
+def compare_loader():
+    OUT.mkdir(parents=True, exist_ok=True)
+    stock, samples, original = load_game("")
+    assert {k: len(v) for k, v in samples.items()} == {"clock": 2, "rnd": 1}
+    native, _, cycles = load_game("native", samples)
+    assert stock == native, f"Kidelyneen BASIC loader: state differs, see {OUT}"
+    print(f"{LOADER}: {len(stock[1])} states, joystick, LOAD/RUN and MOSpeed GETIN, "
+          f"{original/games.PAL_HZ:.3f}s {cycles/games.PAL_HZ:.3f}s {original/cycles:.3f}x")
+
+
+TESTS = [compare, compare_loader]
 
 
 if __name__ == "__main__":
     compare()
+    compare_loader()

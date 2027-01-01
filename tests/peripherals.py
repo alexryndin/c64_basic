@@ -7,7 +7,7 @@ import select
 import subprocess
 import tty
 
-from vice import run, symbol, workspace
+from vice import BLANK_TAP, run, symbol, workspace
 
 
 def tape_prompts():
@@ -25,14 +25,12 @@ def tape_prompts():
 
 
 def tape_round_trip():
-    # A TAP v1 with some short pulses. VICE rejects a zero-length recording.
     tape = workspace / "drive.tap"
-    initial = b"C64-TAPE-RAW" + bytes([1, 0, 0, 0]) + (2048).to_bytes(4, "little") + b"\x30" * 2048
     for writer, reader in (("native", False), (False, "native")):
-        tape.write_bytes(initial)
+        tape.write_bytes(BLANK_TAP)
         program = '10 PRINT "TAPE";6*7\nSAVE"DEMO",1\n'
         before, screen = run(program, extension=writer, tape=tape, record=True)
-        assert "ERROR" not in screen and tape.stat().st_size > len(initial), screen
+        assert "ERROR" not in screen and tape.stat().st_size > len(BLANK_TAP), screen
         after, screen = run('LOAD"DEMO",1\nRUN\n', extension=reader, tape=tape)
         end = int.from_bytes(before[45:47], "little")
         assert before[0x801:end] == after[0x801:end] and "TAPE 42" in screen, screen
@@ -56,14 +54,14 @@ def tape_round_trip():
     load_at(0, 0x40f9, before[0x801:end])
     load_at(1, 0x801, before[0x801:end])
     # A fixed-address header overrides the requested destination even for SA=0.
-    tape.write_bytes(initial)
+    tape.write_bytes(BLANK_TAP)
     before, screen = run('POKE44,16:POKE4096,0:NEW\n10 PRINT "FIXED"\nSAVE"FIXED",1,1\n',
                          extension="native", tape=tape, record=True)
     assert "SAVING FIXED" in screen and "ERROR" not in screen, screen
     end = int.from_bytes(before[45:47], "little")
     load_at(0, 0x1001, before[0x1001:end])
     print("Datasette: stock/native TAP exchange, relocatable and fixed headers OK")
-    tape.write_bytes(initial)
+    tape.write_bytes(BLANK_TAP)
     _, screen = run('10 OPEN 3,1,1,"DATA":PRINT#3,"ALPHA":CLOSE3\nRUN\n',
                     extension="native", tape=tape, record=True)
     assert "ERROR" not in screen, screen

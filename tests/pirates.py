@@ -4,8 +4,8 @@ The original two-disk release is a 32 KB BASIC program with machine-code
 support routines; its text-window interpreter runs inside the BASIC
 interpreter. This plays the game from the title through the copy-protection
 question into the first town, then trades with a merchant and visits the
-governor. Leave port, sail to the first information menu and compare the
-ship's progress and both video buffers.
+governor. Leave port, compare the ship's progress and both video buffers,
+then inspect the crew, the captain and the ship's log.
 
 Record the CIA timers read by RND(0), the SID's third oscillator and the
 jiffy clock read by PEEK(162) on stock and replay them on the native machine.
@@ -257,6 +257,30 @@ class Session:
         m.set_register("a", 0x6f)
         line, text = self.stop(len(self.stops))
         assert line == 8090 and "MAR 8, 1660." in text and "CONTINUE TRAVELS" in text, text
+        self.navigation_cycles = m.spent["active"]
+
+    def reports(self):
+        """Check that the merchant's transaction survives the voyage."""
+        menu = self.stops[-1][2][0xcc00:0xcfe8]
+        for choice, expected in enumerate((
+                ("HAWKINS&S PARTY", "CREW: 40 MEN", "CANNON: 6", "GOLD: 2050 PCS",
+                 "FOOD: 89 DAYS", "SLOOP"),
+                ("PERSONAL STATUS:", "ENGLISH (LETTER OF MARQUE)", "AGE: 25 FINE HEALTH",
+                 "WEALTH: 200 GOLD PCS.", "REPUTATION: PROMISING APPRENTICE"),
+                ("SHIP&S LOG", "FEB 27-VISITED PORT ROYALE.", "... THE END ...")), 1):
+            self.choose(choice)
+            line, text = self.stop(len(self.stops))
+            assert line == 8090 and "PRESS TRIGGER TO CONTINUE" in text, text
+            assert all(item in text for item in expected), text
+            self.choose(0)
+            line, text = self.stop(len(self.stops))
+            assert line == 8090 and self.stops[-1][2][0xcc00:0xcfe8] == menu, text
+        self.choose(0)  # CONTINUE TRAVELS
+        self.m.at_line(5100, *WAITS)
+        line, _ = self.snapshot(len(self.stops))
+        assert line == 5100
+        for _, _, ram in self.stops[self.at_sea+3:]:
+            assert ram[0x9f02:0x9f04] == b"\xe6\x53"
 
     def sea_regions(self, step):
         """Predict the animation counter, map and adjacent 40-column screens."""
@@ -389,6 +413,7 @@ class Session:
                     self.visit_town()
                     self.town_cycles = m.spent["active"]
                     self.sail()
+                    self.reports()
                     break
                 if step and "WELCOME TO" in text and TITLE in text:
                     break       # a lost duel sends an unknown back to the title
@@ -461,7 +486,7 @@ def compare(limit=30):
     counts = {key: len(values) for key, values in stock.samples.items()}
     town = re.search(r"[A-Z][A-Z ]+$", stock.stops[stock.arrival][1].split(" IS BUSTLING")[0].rstrip())[0]
     print(f"Pirates! (original two-disk release): {len(stock.stops)} stops checked "
-          f"through departure from {town} and the navigation menu")
+          f"through departure from {town}, three reports and CONTINUE TRAVELS")
     screens = [s.stops[s.at_sea+2][2][0xcc00:0xcfe8] for s in (stock, native)]
     print(f"  {len(stock.tiles)} verified KERNAL reads per machine; "
           f"{sum(a != b for a, b in zip(*screens))}/1000 map characters differ as predicted")
@@ -476,8 +501,11 @@ def compare(limit=30):
     total = [session.town_cycles for session in (stock, native)]
     print(f"  including visits in town: stock {total[0] / PAL_HZ:.2f}s  "
           f"native {total[1] / PAL_HZ:.2f}s  {total[0] / total[1]:.3f}x")
-    total = [session.m.spent["active"] for session in (stock, native)]
+    total = [session.navigation_cycles for session in (stock, native)]
     print(f"  including navigation: stock {total[0] / PAL_HZ:.2f}s  "
+          f"native {total[1] / PAL_HZ:.2f}s  {total[0] / total[1]:.3f}x")
+    total = [session.m.spent["active"] for session in (stock, native)]
+    print(f"  including reports: stock {total[0] / PAL_HZ:.2f}s  "
           f"native {total[1] / PAL_HZ:.2f}s  {total[0] / total[1]:.3f}x")
 
 

@@ -11,6 +11,8 @@ from opcodes import rows
 # Separate monitor scripts, RAM snapshots and VICE state for concurrent builds.
 session = tempfile.TemporaryDirectory(dir="build")
 workspace = Path(session.name).resolve()
+# VICE needs a non-empty TAP to start recording. Use 2048 short pulses.
+BLANK_TAP = b"C64-TAPE-RAW" + bytes([1, 0, 0, 0]) + (2048).to_bytes(4, "little") + b"\x30" * 2048
 
 
 def environment():

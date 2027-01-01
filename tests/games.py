@@ -307,8 +307,8 @@ def replay(rom, image, steps, samples=None, boot=None, limit=183):
     return cycles[-1], snapshots, recorded
 
 
-def display(ram):
-    codes = (c & 127 for c in ram[1024:2024])
+def display(ram, base=0x400):
+    codes = (c & 127 for c in ram[base:base+1000])
     return " ".join("".join(chr(c+64 if c < 32 else c) for c in codes).split())
 
 

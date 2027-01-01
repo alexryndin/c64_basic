@@ -45,7 +45,7 @@ class Machine:
     """
 
     def __init__(self, rom="", disk=None, keybuf="", log="build/monitor.log", limit=None,
-                 strict=True, registers=None):
+                 strict=True, registers=None, disk9=None):
         self.rom = rom
         # Sources whose value spans several registers (e.g. RDTIM's A/X/Y);
         # the others are recorded from A alone.
@@ -69,6 +69,8 @@ class Machine:
                 "+sound", "-warp", "-initbreak", hex(symbol(rom, "readyx") if rom else 0xA474)]
         if disk:
             args += ["-drive8truedrive", "+trapdevice8", "-8", str(disk)]
+        if disk9:
+            args += ["-drive9type", "1541", "-drive9truedrive", "+trapdevice9", "-9", str(disk9)]
         if keybuf:
             args += ["-keybuf", keybuf]
         if limit:

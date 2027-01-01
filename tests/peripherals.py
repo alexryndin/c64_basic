@@ -130,6 +130,45 @@ def disk_exchange():
     print("IEC: all 256 bytes across sectors in both directions, EOI and two 1541 drives OK")
 
 
+def assembled_prg():
+    """Write an assembled routine as a PRG, then use it from plain BASIC V2."""
+    disk = workspace / "code.d64"
+    subprocess.run(["c1541", "-format", "test,42", "d64", disk],
+                   check=True, stdout=subprocess.DEVNULL)
+    args = dict(disk=disk, extra_args=["+trapdevice8", "-drive8truedrive"])
+    ram, screen = run("""10 !ORG $C000
+20 ! ROTATE:R
+30 ! JMP STEP
+40 ! NOP
+50 ! STEP:
+60 ! ASL
+70 ! ADC #0
+80 ! RTS
+90 ! FINISH:F
+100 !END
+110 OPEN 3,8,3,"ROL,P,W"
+120 PRINT#3,CHR$(0);CHR$(192);
+130 FOR I=R TO F-1:PRINT#3,CHR$(PEEK(I));:NEXT
+140 CLOSE 3:PRINT F-R;ST
+RUN
+""", extension="native", **args)
+    code = bytes.fromhex("4c 04 c0 ea 0a 69 00 60")
+    assert ram[0xc000:0xc008] == code and "ERROR" not in screen, screen
+    for extension in (False, "native"):
+        # A direct LOAD with secondary address 1 moves VARTAB past the
+        # binary. NEW restores it before entering numbered lines.
+        ram, screen = run('LOAD"ROL",8,1\n10 PRINT 5\n', extension=extension, **args)
+        assert ram[45:47] == b"\x08\xc0" and "OUT OF MEMORY" in screen, screen
+        ram, screen = run('LOAD"ROL",8,1\nNEW\n'
+                          '10 FOR I=0 TO 255:POKE780,I:SYS49152\n'
+                          '20 X=PEEK(780):POKE 49408+I,X:NEXT:PRINT "DONE"\nRUN\n',
+                          extension=extension, **args)
+        assert "RUN DONE READY." in " ".join(screen.split()), screen
+        assert ram[0xc000:0xc008] == code
+        assert ram[0xc100:0xc200] == bytes((i*2 & 255) | (i >> 7) for i in range(256))
+    print("IEC: assembled PRG, cold LOAD and 256 SYS calls on stock and native OK")
+
+
 def rs232():
     # KERNAL 901227-03 leaves RINONE ($a9) unset on the first OPEN.
     # Arm the start-bit check explicitly, just as on the stock ROM.
@@ -180,6 +219,7 @@ RUN
 if __name__ == "__main__":
     serial_disk()
     disk_exchange()
+    assembled_prg()
     tape_prompts()
     tape_round_trip()
     rs232()

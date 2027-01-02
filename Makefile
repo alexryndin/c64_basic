@@ -6,14 +6,14 @@ VICE := /usr/share/vice/C64
 
 .PHONY: all bootstrap original prototype size test test-quick run compact cartridge demo native test-native run-native
 .PHONY: benchmark bench-baseline test-games test-pirates test-listings test-replay
-.PHONY: test-differential test-colour test-ntsc test-stress
+.PHONY: test-differential test-colour test-ntsc test-stress test-asm-stability
 .DELETE_ON_ERROR:
 all: native prototype cartridge size
 
 # Share one ROM build and serialize the suites even under make -j. The
 # games share downloads and the listings runner starts its own VICE pool.
 .NOTPARALLEL: test
-test: test-quick demo test-ntsc test-differential benchmark test-games test-replay test-colour test-listings test-pirates test-stress
+test: test-quick demo test-ntsc test-differential test-asm-stability benchmark test-games test-replay test-colour test-listings test-pirates test-stress
 	@echo "All scheduled suites finished. See the benchmark's slowest workloads, listing counts and Pirates! status above."
 
 # Minutes: every build in VICE plus direct comparisons with the stock ROMs.
@@ -27,6 +27,10 @@ build/py65/py65-1.2.0.dist-info/METADATA: | build
 
 test-differential: native build/py65/py65-1.2.0.dist-info/METADATA
 	PYTHONPATH=build/py65 python3 -u tests/differential.py
+
+test-asm-stability: native cartridge prototype build/py65/py65-1.2.0.dist-info/METADATA
+	PYTHONPATH=build/py65 python3 -u tests/asm_stability.py
+	python3 -u tests/asm_recovery.py
 
 test-stress: native cartridge prototype build/py65/py65-1.2.0.dist-info/METADATA
 	PYTHONPATH=build/py65 python3 -u tests/stress_math.py

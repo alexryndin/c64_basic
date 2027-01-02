@@ -45,7 +45,7 @@ class Machine:
     """
 
     def __init__(self, rom="", disk=None, keybuf="", log="build/monitor.log", limit=None,
-                 strict=True, registers=None, disk9=None):
+                 strict=True, registers=None, disk9=None, extra_args=()):
         self.rom = rom
         # Sources whose value spans several registers (e.g. RDTIM's A/X/Y);
         # the others are recorded from A alone.
@@ -76,6 +76,7 @@ class Machine:
         if limit:
             # Emulated seconds after power-on; VICE quits once they are over.
             args += ["-limitcycles", str(int(limit * 985248))]
+        args += extra_args
         self.master, slave = pty.openpty()
         self.proc = subprocess.Popen(args, env=environment(), stdin=slave, stdout=slave,
                                      stderr=slave, bufsize=0, close_fds=True)

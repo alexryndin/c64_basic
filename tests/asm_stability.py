@@ -10,6 +10,7 @@ from multiprocessing import get_context
 from pathlib import Path
 from random import Random
 import re
+from string import ascii_uppercase
 
 from differential import Machine
 
@@ -52,11 +53,41 @@ class Guard(bytearray):
         super().__setitem__(addr, value)
 
 
+class ExhaustionGuard(Guard):
+    """Track the last PTRGET in tests that deliberately exhaust BASIC RAM."""
+    invalidated = None
+
+    def __getitem__(self, addr):
+        if self.invalidated and isinstance(addr, int):
+            assert not self.table <= addr < self.top, "read from invalidated symbol table"
+        return super().__getitem__(addr)
+
+    def __setitem__(self, addr, value):
+        if isinstance(addr, int) and self[11] == 1:
+            if addr in (0x33, 0x34):
+                # With no strings, collection resets FRETOP to MEMSIZ.
+                assert value == word(self.top)[addr-0x33]
+                self.invalidated = "collection"
+                return bytearray.__setitem__(self, addr, value)
+            if addr == 0x53:
+                # Stock BASIC scans scalars (7 bytes) then string arrays (3).
+                assert self.invalidated == "collection" and value in (7, 3)
+                return bytearray.__setitem__(self, addr, value)
+            if self.table <= addr < self.top:
+                # The allocator can move into the temporary table before
+                # ROOM notices. No lookup is safe after the first overlap.
+                assert addr < self.variables + self.exports*7
+                self.invalidated = "overlap"
+                return bytearray.__setitem__(self, addr, value)
+        super().__setitem__(addr, value)
+
+
 class Assembler:
-    def __init__(self, native):
+    def __init__(self, native, guard=Guard):
         machine = Machine("native" if native else "")
         m = machine.memory
         m[0x73:0x90] = m[0xe3a2:0xe3bf]  # CHRGET, CHRGOT and seed
+        m[0x16] = 0x19  # TEMPPT points to the empty temporary string stack
         self.top = 0xa000 if native else 0x9b00
         if native:
             self.entry = machine.symbols["ngone"]
@@ -67,7 +98,7 @@ class Assembler:
             assert machine.call(self.top) is None
             self.entry = int.from_bytes(m[0x308:0x30a], "little")
         self.cpu = machine.cpu
-        self.mem = self.cpu.memory = Guard(m)
+        self.mem = self.cpu.memory = guard(m)
         self.stop = machine.symbols["newstt"]
         self.error = machine.symbols["error"]
         self.initial = bytes(m)
@@ -102,11 +133,14 @@ class Assembler:
         m.table = max(m.variables, m.top - 4*definitions)
         m.entries, m.code, m.end = set(), bytearray(), None
         m[0x2b:0x35] = word(base) + word(m.variables)*3 + word(m.top)
-        m[0x37:0x3b] = word(self.top) + word(10)
+        m[0x37:0x3b] = word(m.top) + word(10)
         m[0x7a:0x7c] = word(base + 3)
         cpu.pc, cpu.sp, cpu.p = self.entry, sp, 0x30
         cpu.a, cpu.x, cpu.y = 0, 0, 0
-        for _ in range(50000 + 5000*len(lines)):
+        # LOOKUP scans earlier names backwards; a common suffix can cost
+        # several instructions per character per previously defined name.
+        budget = max(50000 + 5000*len(lines), 6 * definitions * sum(map(len, lines)))
+        for _ in range(budget):
             if cpu.pc == self.error:
                 assert cpu.x in (SYNTAX, QUANTITY, MEMORY), f"unexpected error {cpu.x}"
                 return cpu.x, int.from_bytes(m[57:59], "little"), m[11]+1, bytes(m.code)
@@ -222,6 +256,80 @@ def bounds(pair):
     print("Branch edges, 4096/4097 bytes, stack and symbol table boundaries OK")
 
 
+def symbols(pair):
+    # Distinguish an exact match, an almost identical name, and a prefix.
+    # Vary the start of the listing so the name can cross a page boundary.
+    for n in range(1, 69):
+        name, other, longer = "A"*n, "A"*(n-1)+"B", "A"*n+"B"
+        lines = block("LDA #"+name, "LDA #"+other, "JMP "+longer, other+"=42",
+                      longer+":D", "RTS", name+"=99", origin=0xc0fe)
+        actual = compare(pair, lines, 0xc0fe, base=0x7fff-n%24)
+        assert actual == (None, None, 2, bytes.fromhex("a963 a92a 4c05c1 60")), (n, actual)
+        for duplicate in (name, other, longer):
+            lines = block(name+"=23", other+":", longer+"=2", duplicate+":")
+            assert compare(pair, lines, base=0x8001-n) == (SYNTAX, 50, 1, b""), duplicate
+
+    # Over two pages of entries. Every pair of names shares the suffix
+    # that the backwards comparison must scan before seeing a difference.
+    names = [chr(65+i//26)+chr(65+i%26)+"SHORTSUFFIX" for i in range(129)]
+    lines = block(*(f"{name}={i}" for i, name in enumerate(names)),
+                  *("TEXT "+name for name in reversed(names)))
+    base = 0x8fe
+    actual = compare(pair, lines, base=base, free=4*len(names))
+    assert actual == (None, None, 2, bytes(reversed(range(129)))), actual
+    for machine in pair:
+        m = machine.mem
+        pos = base + 7 + len(lines[0])
+        for i, line in enumerate(lines[1:1+len(names)]):
+            slot = m.top - 4*(i+1)
+            assert m[slot:slot+4] == word(pos+6) + word(i), (slot, line)
+            pos += 7 + len(line)
+
+    # PTRGET accepts raw letters here, even when the name would be a
+    # keyword in a normal BASIC line. TI and ST are system variables.
+    for size in (1, 2):
+        for letters in product(ascii_uppercase, repeat=size):
+            target = "".join(letters)
+            lines = block("HERE:"+target, origin=0xdead)
+            result = compare(pair, lines, 0xdead, free=11)
+            if target in ("ST", "TI"):
+                assert result == (SYNTAX, 20, 2, b""), target
+                continue
+            assert result == (None, None, 2, b""), target
+            scalar = target.encode().ljust(2, b"\0") + bytes.fromhex("90 5e ad 00 00")
+            for machine in pair:
+                m = machine.mem
+                assert m[m.variables:m.table] == scalar, target
+    print("68 name lengths, 204 duplicates, 129 symbol records and 702 BASIC names OK")
+
+
+def export_shortage():
+    pair = Assembler(True, ExhaustionGuard), Assembler(False, ExhaustionGuard)
+    for count in (1, 2):
+        lines = block("FIRST:D", "NOP", *(["LAST:E"] if count == 2 else []), "JMP FIRST")
+        for free in range(11*count):
+            for machine in pair:
+                machine.mem.invalidated = None
+            result = compare(pair, lines, free=free)
+            if free < 4*count:
+                expected = (MEMORY, 20 if free < 4 else 40, 1, b"")
+                reason = None
+            elif free <= 7:
+                expected = (MEMORY, 20, 2, b"")
+                reason = "collection"
+            else:
+                first_fits = free >= 4*count + 7
+                expected = (MEMORY, 40 if first_fits else 20, 2, b"\xea" if first_fits else b"")
+                reason = "overlap"
+            assert result == expected, (count, free, result)
+            for machine in pair:
+                m = machine.mem
+                assert m.invalidated == reason, (count, free, m.invalidated)
+                if result[3]:
+                    assert m[m.variables:m.variables+7] == b"D\0\x90\x40\0\0\0"
+    print("33 memory shortages: no symbol reads after collection or a failed export")
+
+
 TEMPLATES = ("LDA #K", "JMP (TARGET)", "BNE TARGET", "STA $D020,X", "LDA ($FE,X)",
              "LDA (K),Y", 'TEXT "A;:",K,%110', "TEXT TARGET-START", "TOKEN=$ABCD",
              "END ; DONE", "ADC #255", "TEXT $00,1,2", "BEQ $C001")
@@ -327,6 +435,8 @@ if __name__ == "__main__":
     pair = Assembler(True), Assembler(False)
     matrix(pair)
     bounds(pair)
+    symbols(pair)
+    export_shortage()
     with get_context("spawn").Pool(min(len(cases), args.jobs)) as pool:
         totals = pool.starmap(batch, ((n, args.all_bytes) for n in cases))
     print(f"{sum(n for n, _ in totals)} assembler cases, {sum(n for _, n in totals)} rejected, "

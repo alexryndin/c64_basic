@@ -45,6 +45,17 @@ def check_exports(extension):
             assert ram[0xc000:0xc006+added] == bytes.fromhex("18 69 01 60" + " ea"*added + " 0a 60")
     print(f"{extension}: two SYS, forward constant, arrays, local I, FOR, GOSUB, edit and RUN OK")
 
+    # Export into XX next to arrays of both other types. After each STOP,
+    # CONT must return via the live GOSUB and resume READ at the next field.
+    assemble('1 DIM XX%(20),XX$(20):XX%(20)=-1432:XX$(20)="AB"+"CD"\n'
+             '2 DATA 17,25,61,83\n'
+             '3 READ A,B:FOR I=1 TO 2:GOSUB 100:READ Q:PRINT Q;:NEXT\n'
+             '4 PRINT XX%(20);XX$(20):END\n'
+             '100 !ORG $C0FE\n110 ! EX:XXLONG\n120 ! LDA #42\n130 ! RTS\n140 !END\n'
+             '150 SYS XX:PRINT PEEK(780);I;A+B;:STOP\n160 RETURN\nRUN\nCONT\nCONT\n',
+             "RUN 42 1 42 BREAK IN 150 READY. CONT 61 42 2 42 BREAK IN 150 READY. "
+             "CONT 83 -1432 ABCD READY.")
+
     block = "10 !ORG $C000\n20 ! BASE:AA\n" + "".join(f'{n} ! TEXT "' + "A"*64 + '"\n' for n in range(30, 35))
     assemble(block + "40 ! ENTRY:DD\n50 ! LDA #42\n60 ! RTS\n70 ! FINISH:EE\n80 !END\n"
                     "90 SYS DD:PRINT DD;EE-AA;PEEK(780)\nRUN\n", "RUN 49472 323 42 READY.")

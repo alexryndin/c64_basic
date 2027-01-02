@@ -1,5 +1,6 @@
 """Edit, break, repair and run the same assembly program without resetting VICE."""
 import argparse
+from contextlib import contextmanager
 from pathlib import Path
 from random import Random
 
@@ -73,27 +74,38 @@ def edits(seed, rounds):
     yield ORIGINAL[140] + "\n" + ORIGINAL[170] + "\n", None, INITIAL
 
 
-def check(build, video, seed, rounds):
-    dest = Path("build/asm-recovery") / f"{build}-{video}-{seed}"
+@contextmanager
+def session(build, video, dest, edits, limit):
     dest.mkdir(parents=True, exist_ok=True)
-    steps = list(edits(seed, rounds))
     # A separate SYS to an RTS marks each return to direct mode, even when
     # an assembler error prevented BASIC from reaching the actual SYS D.
     commands = "SYS39680\nCLR\n" if build == "ram" else ""
     commands += f"POKE{MARK},96\n"
-    commands += "".join(text + f"RUN\nSYS{MARK}\n" for text, _, _ in steps)
+    commands += "".join(text + f"RUN\nSYS{MARK}\n" for text in edits)
     (dest / "session.bas").write_text(commands)
     args = ["-" + video]
     if build == "cart":
         args += ["+easyflashcrtwrite", "-cartcrt", "build/inline.crt"]
-    expected = bytearray([0xa5])*4096
-    expected[MARK-0xc000] = 0x60
     with Machine("native" if build == "native" else "", extra_args=args,
-                 keybuf=commands.lower().replace("\n", "\\n"), limit=60+len(steps)*3,
+                 keybuf=commands.lower().replace("\n", "\\n"), limit=limit,
                  log=dest / "monitor.log") as m:
         if build == "ram":
             m.cmd('bload "build/inline.bin" 0 9b00')
         m.cmd("fill c000 cfff a5")
+        yield m
+
+
+def initial_ram():
+    expected = bytearray([0xa5])*4096
+    expected[MARK-0xc000] = 0x60
+    return expected
+
+
+def check(build, video, seed, rounds):
+    dest = Path("build/asm-recovery") / f"{build}-{video}-{seed}"
+    steps = list(edits(seed, rounds))
+    expected = initial_ram()
+    with session(build, video, dest, (text for text, _, _ in steps), 60+len(steps)*3) as m:
         for i, (edit, error, code) in enumerate(steps):
             context = (build, video, seed, i, edit, dest)
             if error:
@@ -158,6 +170,53 @@ RUN
         assert ram[0x31:0x35] == bytes.fromhex("dc 0c e0 0c") and ram[0xc000:0xc003] == b"\xa9*`"
 
 
+def symbol_pages(build, video):
+    # HELLO occupies $8002..$8006. The first entry straddles the EasyFlash
+    # boundary: its source pointer is in RAM below ROML, its value under ROML.
+    names = [chr(65+i//26)+chr(65+i%26)+"SHORTSUFFIX" for i in range(129)]
+    program = [
+        "1 POKE55,7:POKE56,128:CLR",
+        '5 DIM A%(128):A%(128)=317:V$="HE"+"LLO"',
+        "10 !ORG $C0FE", "20 ! ENTRY:D", "30 ! LDA #"+names[0], "31 ! RTS",
+        *(f"{100+i} ! {name}={i+1}" for i, name in enumerate(names)),
+        *(f"{300+i} ! TEXT {name}" for i, name in enumerate(reversed(names))),
+        "495 ! JMP ENTRY", "500 ! FINISH:E", "510 !END",
+        "520 SYS D:PRINT D;E;PEEK(780);A%(128);V$",
+    ]
+    # Replace the last constant with a duplicate of the first, then repair
+    # it with a different value and force a fresh lookup.
+    commands = ["\n".join(program)+"\n", f"228 ! {names[0]}=255\n", f"228 ! {names[-1]}=255\n"]
+    dest = Path("build/asm-recovery") / f"symbols-{build}-{video}"
+    expected = initial_ram()
+    with session(build, video, dest, commands, 300) as m:
+        for step, last in enumerate((129, None, 255)):
+            pc, out = m.until_any((0xc0fe, MARK, 0xa437))
+            if last is None:
+                assert pc == 0xa437 and m.line() == 228 and " X:0B " in out, out
+            else:
+                assert pc == 0xc0fe and m.line() == 520, out
+            pc, out = m.until_any((0xc0fe, MARK, 0xa437))
+            assert pc == MARK, out
+            ram = m.dump(dest / f"{step}.bin")
+            assert ram[0x2a6] == (video == "pal")
+            assert ram[0x33:0x35] == b"\x02\x80" and ram[0x8002:0x8007] == b"HELLO"
+            if last is not None:
+                expected[0xfe:0x185] = bytes([0xa9, 1, 0x60, last, *range(128, 0, -1), 0x4c, 0xfe, 0xc0])
+            assert ram[0xc000:0xd000] == expected, (build, video, step)
+            if last is None:
+                assert "RUN ?SYNTAX ERROR IN 228 READY." in display(ram)
+                continue
+            assert display(ram).endswith(f"RUN 49406 49541 1 317 HELLO READY. SYS{MARK}")
+            values = [0xc0fe, *range(1, 129), last, 0xc185]
+            for i, (name, value) in enumerate(zip(["ENTRY", *names, "FINISH"], values, strict=True)):
+                slot = 0x8002 - 4*(i+1)
+                ptr = int.from_bytes(ram[slot:slot+2], "little")
+                delimiter = ":" if name in ("ENTRY", "FINISH") else "="
+                assert ram[ptr:ptr+len(name)+1] == (name+delimiter).encode(), (step, name, ptr)
+                assert ram[slot+2:slot+4] == value.to_bytes(2, "little"), (step, name, value)
+    print(f"{build} {video}: 131 symbols across $8000, late duplicate and recovery OK")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=6510)
@@ -168,4 +227,5 @@ if __name__ == "__main__":
     for build in ("native", "cart", "ram"):
         for video in ("pal", "ntsc"):
             memory_pressure(build, video)
+            symbol_pages(build, video)
             check(build, video, args.seed, args.rounds)

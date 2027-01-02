@@ -263,19 +263,22 @@ found:
     and #7                      ; both plain modes (3 and 11) are branch targets
     cmp #3
     bne bad_mode
-    lda bases,x
-    jsr emit
-    ; EMIT leaves carry clear. Subtract the remaining byte via borrow.
+    ; Validate before writing the opcode. With PC still at the opcode,
+    ; target-PC must be in [-126,129]. CMP #3 left carry set.
     lda value
     sbc pc
-    tay                         ; keep the displacement through the range check
-    ldx pass
-    beq @last                   ; pass one: A still holds the low byte
+    tay
+    lda pass
+    beq :+
     lda value+1
     sbc pc+1
-    cpy #128                    ; add the sign bit to the high byte
+    cpy #130                    ; require high byte $FF above 129, else $00
     adc #0
     bne bad_range
+:   lda bases,x
+    jsr emit
+    dey                         ; displacement is relative to the next PC
+    dey
     tya
 @last:
     jsr emit
@@ -289,11 +292,15 @@ found:
     tay
 @scan:
     lda patterns-3,y
-    pha
-    and #15
-    cmp mode
+    ; XOR clears the low nibble on a match and leaves the opcode delta
+    ; in A. The high nibble still tells us when the row ends.
+    eor mode
+.ifdef NATIVE
+    bit pi2+2                   ; $0F in the adjacent BASIC constant
+.else
+    bit mode_mask
+.endif
     beq @match
-    pla
     iny
     cmp #16
     bcs @scan
@@ -306,24 +313,26 @@ found:
     sta mode
     bne @lookup
 @match:
-    pla
-    eor mode
     lsr
     lsr
 @valid:
     ; Carry is clear from CPX #first_branch (implied) or the shifts.
     adc bases,x
+    ldy mode
+    beq @last
+    cpy #8
+    bcs :+
+    ; Forward references can overflow only on pass two. Check before
+    ; replacing a previous instruction. Y=0 then marks a byte operand.
+    ldy value+1
+    bne bad_range
+:
     jsr emit
-    ldx mode
-    beq @done
-    cpx #8
-    bcc @short
     jsr emitlow
+    tya
+    beq @done
     lda value+1
     bcc @last
-@short:
-    jsr emitbyte
-    bcc @done
 
 @implied:
     tay
@@ -851,6 +860,7 @@ bad_tail = bad_mode
 .else
 bad_tail:
     jmp snerr
+mode_mask: .byte $0f
 .endif
 
 ; Bit 7 marks the last character of a keyword. The input may be under ROML.

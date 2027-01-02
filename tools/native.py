@@ -838,6 +838,8 @@ def verify_calls(symbols):
     # Compare those sites with the original ROM, including their operands.
     stock = (root / "build/basic.bin").read_bytes()
     native = (out / "basic.bin").read_bytes()
+    # The assembler uses BIT on this byte to test the addressing mode.
+    assert native[symbols[".pi2"] - 0xa000 + 2] == 0x0f
     for lo, hi in (
         (0xa5b3, 0xa5b6), (0xa5bc, 0xa5bf),  # Hi-Res BASIC keyword patches
         (0xa5fa, 0xa5fd), (0xa5ff, 0xa602),

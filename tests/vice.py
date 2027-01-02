@@ -259,15 +259,14 @@ LIST
 
 
 def check_blocks(extension):
-    def assemble(lines, expected=None, *, org=0xc0fc, error=None, opcode=42):
+    def assemble(lines, expected=None, *, org=0xc0fc, error=None):
         body = "".join(f"{i} ! {line}\n" for i, line in enumerate(lines, 20))
         program = f"10 !ORG ${org:04X}\n{body}99 !END\n"
         ram, screen = run(program + f"POKE{org},42:POKE{org+1},42\nRUN\n", extension=extension)
         if error:
             assert f"?{error} ERROR IN 20" in " ".join(screen.split()), (body, screen)
-            # An instruction's opcode may already be present when a
-            # forward reference fails on pass two. Never truncate its operand.
-            assert ram[org:org+2] == bytes([opcode, 42]), (body, ram[org:org+2])
+            # A bad operand must leave the entire failing instruction alone.
+            assert ram[org:org+2] == bytes([42, 42]), (body, ram[org:org+2])
         else:
             actual = ram[org:org+len(expected)]
             assert actual == expected and "ERROR" not in screen, (body, actual.hex(), screen)
@@ -297,7 +296,7 @@ def check_blocks(extension):
         block = ["S:", *data, "E:"]
         if n == 256:
             assemble(["TEXT E-S", *block], error="ILLEGAL QUANTITY")
-            assemble(["LDX #E-S", *block], error="ILLEGAL QUANTITY", opcode=0xa2)
+            assemble(["LDX #E-S", *block], error="ILLEGAL QUANTITY")
             assemble(["LDA E-S", *block], b"\xad\x00\x01" + b"A"*n)
         else:
             assemble(["TEXT E-S", *block, "LDX #E-S"], bytes([n]) + b"A"*n + bytes([0xa2, n]))
@@ -307,6 +306,10 @@ def check_blocks(extension):
         assemble(lines, bytes(range(base, base+128)))
     assemble(["TEXT 0,1,$FF"], b"\0\1\xff", org=0xcffd)
     assemble(["TEXT 0,1,$FF"], org=0xcffe, error="ILLEGAL QUANTITY")
+    # CHRGET skips spaces within numbers. TEXT can abut its first
+    # operand. A comma still separates fields and quoted spaces survive.
+    assemble(["ONE=1", "TEXT 1 2", "TEXTONE", "LDA #4 2", "LDA #$2 A",
+              'TEXT 1,2,"A B"'], bytes.fromhex("0c 01 a9 2a a9 2a 01 02 41 20 42"))
     for field in ("0,", "0,,1", ",1", '"A",', '"A"0', '1,"OPEN', "E-MISSING",
                   "MISSING-E", "0-", "-1", "2-1-1", "1+2"):
         assemble(["TEXT " + field, "E:"], error="SYNTAX")
